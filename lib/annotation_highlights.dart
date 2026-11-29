@@ -28,6 +28,7 @@ abstract interface class AnnotatableTarget {
   EntryName get name;
   Mark? mark(int start, int end);
   Mark? wordAt(Offset position);
+  Mark? wordNear(Offset position);
   Annotation? annotationAt(Offset position);
 }
 
@@ -168,6 +169,14 @@ class _AnnotatableState extends State<Annotatable>
   @override
   Mark? wordAt(Offset position) {
     final word = _highlights.wordAt(_highlights.globalToLocal(position));
+    return word == null ? null : mark(word.$1, word.$2);
+  }
+
+  /// The word of this reply to pick up to when the pointer is at
+  /// [position] on the screen, which need not be on a word.
+  @override
+  Mark? wordNear(Offset position) {
+    final word = _highlights.wordNear(_highlights.globalToLocal(position));
     return word == null ? null : mark(word.$1, word.$2);
   }
 
@@ -352,6 +361,94 @@ class _RenderHighlights extends RenderProxyBox {
       }
     }
     return null;
+  }
+
+  /// The word to pick up to when the pointer is at [point]: the word there,
+  /// or else the last word of the line that the pointer is past the end of,
+  /// the first word of the line that it is before the start of, the last
+  /// word of the line above when it is between two paragraphs, and the first
+  /// or the last word of all when it is above or below the text. Null when
+  /// the pointer is between two words of a line.
+  (int, int)? wordNear(Offset point) {
+    final exact = wordAt(point);
+    if (exact != null) return exact;
+    final pieces = _pieces();
+    if (pieces.isEmpty) return null;
+    if (point.dy < 0) return _wordFrom(pieces.first, pieces.first.from, 1);
+    if (point.dy >= size.height) {
+      return _wordFrom(pieces.last, pieces.last.to - 1, -1);
+    }
+    // The ends of the line at the pointer's height, which can be made of
+    // several paragraphs side by side, as a list item is with its bullet.
+    // Failing a line there, the end of the lowest line above.
+    (_Piece, Rect)? left, right, above;
+    for (final piece in pieces) {
+      final paragraph = piece.paragraph;
+      final transform = paragraph.getTransformTo(this);
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: piece.from, extentOffset: piece.to),
+        boxHeightStyle: BoxHeightStyle.max,
+      );
+      for (final box in boxes) {
+        final rect = MatrixUtils.transformRect(transform, box.toRect());
+        if (rect.width <= 0) continue;
+        if (rect.top <= point.dy && point.dy < rect.bottom) {
+          if (left == null || rect.left < left.$2.left) left = (piece, rect);
+          if (right == null || rect.right > right.$2.right) {
+            right = (piece, rect);
+          }
+        } else if (rect.bottom <= point.dy) {
+          final last = above?.$2;
+          if (last == null ||
+              rect.bottom > last.bottom + 0.5 ||
+              (rect.bottom > last.bottom - 0.5 && rect.right > last.right)) {
+            above = (piece, rect);
+          }
+        }
+      }
+    }
+    // The word at an end of a line, which is the right end unless [atLeft].
+    (int, int)? atEnd((_Piece, Rect) line, {bool atLeft = false}) {
+      final (piece, rect) = line;
+      final paragraph = piece.paragraph;
+      final inside = Offset(
+        atLeft ? rect.left + 0.5 : rect.right - 0.5,
+        rect.center.dy,
+      );
+      final at = paragraph
+          .getPositionForOffset(paragraph.globalToLocal(inside, ancestor: this))
+          .offset;
+      return _wordFrom(piece, atLeft ? at : at - 1, atLeft ? 1 : -1);
+    }
+
+    if (right == null || left == null) {
+      return above == null ? null : atEnd(above);
+    }
+    if (point.dx >= right.$2.right) return atEnd(right);
+    if (point.dx < left.$2.left) return atEnd(left, atLeft: true);
+    return null;
+  }
+
+  /// The start and the end of the word of [piece] that is at [index] of its
+  /// paragraph's text, or the first one found from there by going on in
+  /// [direction], which is 1 or -1.
+  (int, int)? _wordFrom(_Piece piece, int index, int direction) {
+    bool isSpace(String character) => character.trim().isEmpty;
+    final text = piece.text;
+    var at = index.clamp(piece.from, piece.to - 1);
+    while (isSpace(text[at])) {
+      at += direction;
+      if (at < piece.from || at >= piece.to) return null;
+    }
+    var start = at, end = at + 1;
+    while (start > piece.from && !isSpace(text[start - 1])) {
+      start--;
+    }
+    while (end < piece.to && !isSpace(text[end])) {
+      end++;
+    }
+    final shift = piece.offset - piece.from;
+    return (start + shift, end + shift);
   }
 
   /// Where the text between [start] and [end] is drawn. Each box is as tall

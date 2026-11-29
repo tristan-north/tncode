@@ -126,13 +126,18 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
   }
 
   /// The word at [position] that can be picked. Once one word is picked,
-  /// that is only a word of the same reply.
+  /// that is only a word of the same reply, and the pointer need not be on
+  /// it: past the end of a line it picks the last word of the line, and
+  /// below the reply the last word of the reply.
   Mark? _wordAt(Offset position) {
     final first = _first;
     for (final reply in _targets) {
-      if (first != null && reply.name != first.entry) continue;
-      final word = reply.wordAt(position);
-      if (word != null) return word;
+      if (first == null) {
+        final word = reply.wordAt(position);
+        if (word != null) return word;
+      } else if (reply.name == first.entry) {
+        return reply.wordNear(position);
+      }
     }
     return null;
   }

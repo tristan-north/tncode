@@ -232,6 +232,44 @@ void main() {
     );
   });
 
+  testWidgets('the second click can be past the end of a line or below', (
+    tester,
+  ) async {
+    await pumpPage(tester);
+    final first = tester.getRect(
+      find.textContaining('First paragraph', findRichText: true),
+    );
+    await moveTo(tester, word(tester, 'item one'));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    await click(tester, word(tester, 'item one'));
+    await click(tester, Offset(790, first.center.dy));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    tester.testTextInput.enterText('To the end of the line.');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(
+      board.export(('session', 1)),
+      '> it.\n> • item\nTo the end of the line.',
+    );
+
+    // Below the reply, which is over the reply after it.
+    await moveTo(tester, word(tester, 'some code'));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    await click(tester, word(tester, 'some code'));
+    await click(tester, word(tester, 'A second reply'));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    tester.testTextInput.enterText('To the end.');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(board.countIn(('session', 1)), 2);
+    expect(
+      board.export(('session', 1)),
+      contains('> some code\n> Last paragraph.\nTo the end.'),
+    );
+  });
+
   testWidgets('letting go of Shift forgets the first word', (tester) async {
     await pumpPage(tester);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -243,13 +281,6 @@ void main() {
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
     await mouse.moveTo(word(tester, 'Last paragraph'));
     await mouse.down(word(tester, 'Last paragraph'));
-    await mouse.up();
-    await tester.pumpAndSettle();
-    expect(find.byType(TextField), findsNothing);
-
-    // The second word has to be in the reply of the first.
-    await mouse.moveTo(word(tester, 'A second reply'));
-    await mouse.down(word(tester, 'A second reply'));
     await mouse.up();
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNothing);
