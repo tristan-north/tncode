@@ -7,11 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import 'annotation_highlights.dart';
 import 'annotations.dart';
 
-/// Wraps the page so that selecting text in a reply opens a box to comment
-/// on it, and clicking a highlight opens the box on its annotation. With
-/// Shift held, the word under the pointer lights up, and clicking one word
-/// and then another of the same reply opens the box on those two and all
-/// that is between them.
+/// Wraps the page so that text in a reply can be annotated. With Shift
+/// held, the word under the pointer lights up faintly, and clicking one
+/// word, which lights it up in full, and then another of the same reply
+/// opens a box to comment on those two and all that is between them, which
+/// flash. Clicking a highlight opens the box on its annotation. Dragging
+/// selects text as it does anywhere, and annotates nothing.
 class AnnotationLayer extends StatefulWidget {
   const AnnotationLayer({
     super.key,
@@ -118,7 +119,10 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
       });
     }
     if (first != null && word != null) _reached = word;
-    widget.board.setPicked(first == null ? word : _span(first, _reached));
+    widget.board.setPicked(
+      first == null ? word : _span(first, _reached),
+      hover: first == null,
+    );
   }
 
   /// The word at [position] that can be picked. Once one word is picked,
@@ -207,28 +211,10 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
       if (click && _picking) _pickAt(event.position);
       return;
     }
-    // The selection takes in the pointer's last movement at the end of the
-    // frame.
-    WidgetsBinding.instance
-      ..addPostFrameCallback((_) {
-        if (mounted) _released(event.position, click: click);
-      })
-      ..ensureVisualUpdate();
-  }
-
-  void _released(Offset position, {required bool click}) {
-    final marks = [for (final reply in _targets) ?reply.selected()];
-    // A selection that runs over several replies is not annotated.
-    if (marks.length == 1) {
-      final annotation = widget.board.add(marks.single);
-      // The highlight takes the place of the selection.
-      _targets.first.clearSelection();
-      _show(annotation, position);
-    } else if (marks.isEmpty && click) {
-      for (final reply in _targets) {
-        final annotation = reply.annotationAt(position);
-        if (annotation != null) return _show(annotation, position);
-      }
+    if (!click) return;
+    for (final reply in _targets) {
+      final annotation = reply.annotationAt(event.position);
+      if (annotation != null) return _show(annotation, event.position);
     }
   }
 
@@ -252,8 +238,8 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
     widget.board.closeOpen(save: save, comment: _field.text);
   }
 
-  /// Focus moving to the box clears the selection, so Ctrl+C there copies
-  /// the text that was selected, unless some of the comment is.
+  /// Ctrl+C in the box copies the text that the annotation is about,
+  /// unless some of the comment is selected.
   void _copy() {
     final selection = _field.selection;
     final text = selection.isValid && !selection.isCollapsed
@@ -371,7 +357,7 @@ class _CommentBox extends StatelessWidget {
                 maxLines: 8,
                 style: const TextStyle(fontSize: 15),
                 decoration: const InputDecoration(
-                  hintText: 'Comment on the selected text…',
+                  hintText: 'Comment on the highlighted text…',
                   isDense: true,
                   border: InputBorder.none,
                 ),

@@ -15,14 +15,20 @@ const highlightColor = Color(0xFFFFB02E);
 /// the pointer is over.
 const brightHighlightColor = Color(0xFFFFD84D);
 
+/// How see-through a highlight is: an annotation's, that of one drawn in
+/// the brighter colour, that of a word that Shift+click would pick, and
+/// that of an annotation at the start of its flash.
+const _opacity = 0.3;
+const _litOpacity = 0.45;
+const _hoverOpacity = 0.2;
+const _flashOpacity = 0.75;
+
 /// Operations that an [Annotatable] exposes to the [AnnotationLayer] above it.
 abstract interface class AnnotatableTarget {
   EntryName get name;
-  Mark? selected();
   Mark? mark(int start, int end);
   Mark? wordAt(Offset position);
   Annotation? annotationAt(Offset position);
-  void clearSelection();
 }
 
 /// Provides the set of mounted [AnnotatableTarget]s to [Annotatable] widgets
@@ -44,8 +50,8 @@ class AnnotationScope extends InheritedWidget {
       !identical(targets, old.targets);
 }
 
-/// A reply whose text can be annotated: it reports what is selected in it to
-/// the [AnnotationLayer] above and highlights its annotated text.
+/// A reply whose text can be annotated: it tells the [AnnotationLayer]
+/// above what words it has and highlights its annotated text.
 class Annotatable extends StatefulWidget {
   const Annotatable({
     super.key,
@@ -63,10 +69,19 @@ class Annotatable extends StatefulWidget {
 }
 
 class _AnnotatableState extends State<Annotatable>
+    with SingleTickerProviderStateMixin
     implements AnnotatableTarget {
-  final _selection = SelectionListenerNotifier();
   final _highlightsKey = GlobalKey();
   Set<AnnotatableTarget>? _targets;
+
+  /// Runs while an annotation made by picking words flashes, and the
+  /// annotation that last did.
+  late final _flash = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 500),
+    value: 1,
+  );
+  Annotation? _flashed;
 
   _RenderHighlights get _highlights =>
       _highlightsKey.currentContext!.findRenderObject() as _RenderHighlights;
@@ -75,6 +90,51 @@ class _AnnotatableState extends State<Annotatable>
 
   @override
   EntryName get name => widget.name;
+
+  @override
+  void initState() {
+    super.initState();
+    _flashed = widget.board.flashed;
+    widget.board.addListener(_onBoardChanged);
+  }
+
+  @override
+  void didUpdateWidget(Annotatable old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.board, widget.board)) {
+      old.board.removeListener(_onBoardChanged);
+      widget.board.addListener(_onBoardChanged);
+    }
+  }
+
+  void _onBoardChanged() {
+    final flashed = widget.board.flashed;
+    if (identical(flashed, _flashed)) return;
+    _flashed = flashed;
+    if (flashed != null && flashed.mark.entry == widget.name) {
+      _flash.forward(from: 0);
+    }
+  }
+
+  /// The colour of [annotation]'s highlight, see-through as it is drawn.
+  Color _colorOf(Annotation annotation) {
+    final board = widget.board;
+    final lit = annotation == board.open || annotation == board.hovered;
+    final opacity = lit ? _litOpacity : _opacity;
+    if (_flash.isAnimating && identical(annotation, _flashed)) {
+      final faded = Curves.easeOut.transform(_flash.value);
+      return Color.lerp(
+        brightHighlightColor.withValues(alpha: _flashOpacity),
+        (lit ? brightHighlightColor : highlightColor).withValues(
+          alpha: opacity,
+        ),
+        faded,
+      )!;
+    }
+    return (lit ? brightHighlightColor : highlightColor).withValues(
+      alpha: opacity,
+    );
+  }
 
   @override
   void didChangeDependencies() {
@@ -90,20 +150,9 @@ class _AnnotatableState extends State<Annotatable>
   @override
   void dispose() {
     _targets?.remove(this);
-    _selection.dispose();
+    widget.board.removeListener(_onBoardChanged);
+    _flash.dispose();
     super.dispose();
-  }
-
-  /// The selected part of this reply, if any of it is selected.
-  @override
-  Mark? selected() {
-    if (!_selection.registered) return null;
-    final range = _selection.selection.range;
-    if (range == null) return null;
-    return mark(
-      math.min(range.startOffset, range.endOffset),
-      math.max(range.startOffset, range.endOffset),
-    );
   }
 
   /// The part of this reply between [start] and [end], if there is text in
@@ -135,27 +184,23 @@ class _AnnotatableState extends State<Annotatable>
   }
 
   @override
-  void clearSelection() {
-    context.findAncestorStateOfType<SelectableRegionState>()?.clearSelection();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.board,
+      listenable: Listenable.merge([widget.board, _flash]),
       builder: (context, child) => _Highlights(
         key: _highlightsKey,
         ranges: [
           for (final annotation in _annotations)
-            (
-              annotation.mark.start,
-              annotation.mark.end,
-              annotation == widget.board.open ||
-                  annotation == widget.board.hovered,
-            ),
+            (annotation.mark.start, annotation.mark.end, _colorOf(annotation)),
           if (widget.board.picked case final mark?
               when mark.entry == widget.name)
-            (mark.start, mark.end, true),
+            (
+              mark.start,
+              mark.end,
+              brightHighlightColor.withValues(
+                alpha: widget.board.pickedIsHover ? _hoverOpacity : _litOpacity,
+              ),
+            ),
         ],
         child: child,
       ),
@@ -170,10 +215,7 @@ class _AnnotatableState extends State<Annotatable>
           onHover: (event) =>
               widget.board.setHovered(annotationAt(event.position)),
           onExit: (_) => widget.board.setHovered(null),
-          child: SelectionListener(
-            selectionNotifier: _selection,
-            child: widget.child,
-          ),
+          child: widget.child,
         ),
       ),
     );
@@ -183,8 +225,9 @@ class _AnnotatableState extends State<Annotatable>
 class _Highlights extends SingleChildRenderObjectWidget {
   const _Highlights({super.key, required this.ranges, super.child});
 
-  /// Each a start, an end and whether to draw it in the brighter colour.
-  final List<(int, int, bool)> ranges;
+  /// Each a start, an end and the colour to draw it in, which is as
+  /// see-through as the highlight is to be.
+  final List<(int, int, Color)> ranges;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
@@ -213,13 +256,13 @@ const _cornerRadius = 2.5;
 final _placeholder = String.fromCharCode(PlaceholderSpan.placeholderCodeUnit);
 
 /// Draws highlights over ranges of the text beneath it. The ranges count
-/// characters the way [SelectionListener] does for the same subtree: through
-/// its paragraphs in order, leaving out the widgets set within their text.
+/// characters through its paragraphs in order, leaving out the widgets set
+/// within their text.
 class _RenderHighlights extends RenderProxyBox {
   _RenderHighlights(this._ranges);
 
-  List<(int, int, bool)> _ranges;
-  set ranges(List<(int, int, bool)> value) {
+  List<(int, int, Color)> _ranges;
+  set ranges(List<(int, int, Color)> value) {
     if (listEquals(value, _ranges)) return;
     _ranges = value;
     markNeedsPaint();
@@ -357,7 +400,7 @@ class _RenderHighlights extends RenderProxyBox {
     super.paint(context, offset);
     // Over the text rather than under it, because code has a background of
     // its own that would hide them.
-    for (final (start, end, lit) in _ranges) {
+    for (final (start, end, tint) in _ranges) {
       // One box for each line of text.
       final lines = <Rect>[];
       for (final box in boxes(start, end)) {
@@ -382,12 +425,12 @@ class _RenderHighlights extends RenderProxyBox {
       // drawn solid on a layer and the layer is made see-through as a whole:
       // laid on one by one, the colour would be darker wherever two of them
       // overlap.
-      final color = lit ? brightHighlightColor : highlightColor;
+      final color = tint.withValues(alpha: 1);
       final solid = Paint()..color = color;
       final canvas = context.canvas;
       canvas.saveLayer(
         shape.getBounds().inflate(_cornerRadius),
-        Paint()..color = color.withValues(alpha: lit ? 0.45 : 0.3),
+        Paint()..color = tint,
       );
       canvas.drawPath(shape, solid);
       canvas.drawPath(

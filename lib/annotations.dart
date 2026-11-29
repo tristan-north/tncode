@@ -36,16 +36,27 @@ class Annotations extends ChangeNotifier {
   /// annotation in the making.
   Mark? _picked;
 
+  /// Whether [picked] is only the word under the pointer, with no word
+  /// clicked yet.
+  bool _pickedIsHover = false;
+
+  /// The annotation that was last made, which flashes as it is made.
+  Annotation? _flashed;
+
   Annotation? get open => _open;
   Annotation? get hovered => _hovered;
   Mark? get picked => _picked;
+  bool get pickedIsHover => _pickedIsHover;
+  Annotation? get flashed => _flashed;
 
   int get count => _all.where((a) => a.comment.isNotEmpty).length;
 
-  /// Adds a new annotation for [mark] and opens it for commenting.
+  /// Adds a new annotation for [mark] and opens it for commenting. Its
+  /// highlight flashes.
   Annotation add(Mark mark) {
     final annotation = Annotation(mark);
     _all.add(annotation);
+    _flashed = annotation;
     _open = annotation;
     notifyListeners();
     return annotation;
@@ -75,14 +86,18 @@ class Annotations extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setPicked(Mark? mark) {
+  /// Shows [mark] as the words picked so far. With [hover], it is the word
+  /// under the pointer before any is clicked, which is drawn fainter.
+  void setPicked(Mark? mark, {bool hover = false}) {
     final picked = _picked;
-    if (mark?.entry == picked?.entry &&
+    if (hover == _pickedIsHover &&
+        mark?.entry == picked?.entry &&
         mark?.start == picked?.start &&
         mark?.end == picked?.end) {
       return;
     }
     _picked = mark;
+    _pickedIsHover = hover;
     notifyListeners();
   }
 
@@ -90,6 +105,7 @@ class Annotations extends ChangeNotifier {
   /// notifying listeners during teardown.
   void detach() {
     _picked = null;
+    _flashed = null;
     final open = _open;
     if (open != null && open.comment.isEmpty) _all.remove(open);
     _open = null;
@@ -100,6 +116,7 @@ class Annotations extends ChangeNotifier {
     _open = null;
     _hovered = null;
     _picked = null;
+    _flashed = null;
     notifyListeners();
   }
 

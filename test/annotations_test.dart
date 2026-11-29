@@ -26,9 +26,17 @@ void main() {
   late Annotations board;
   late ScrollController scroll;
 
+  /// The text selected on the page.
+  String? selected;
+
+  /// The mouse that the helpers below click with.
+  TestGesture? mouse;
+
   Future<void> pumpPage(WidgetTester tester) async {
     board = Annotations();
     scroll = ScrollController();
+    selected = null;
+    mouse = null;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -36,6 +44,7 @@ void main() {
             board: board,
             scroll: scroll,
             child: SelectionArea(
+              onSelectionChanged: (content) => selected = content?.plainText,
               child: ListView(
                 controller: scroll,
                 children: [
@@ -77,16 +86,51 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> clickAway(WidgetTester tester) async {
-    await tester.tapAt(const Offset(700, 590), kind: PointerDeviceKind.mouse);
+  /// Moves the mouse of the test to [position].
+  Future<TestGesture> moveTo(WidgetTester tester, Offset position) async {
+    var gesture = mouse;
+    if (gesture == null) {
+      gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      mouse = gesture;
+      await gesture.addPointer(location: position);
+    } else {
+      await gesture.moveTo(position);
+    }
+    return gesture;
+  }
+
+  Future<void> click(WidgetTester tester, Offset position) async {
+    final gesture = await moveTo(tester, position);
+    await gesture.down(position);
+    await gesture.up();
     await tester.pumpAndSettle();
   }
 
-  testWidgets('a selection is annotated by typing and clicking away', (
+  /// Annotates, with Shift held, from the first word of the text [from] to
+  /// the last word of the text [to].
+  Future<void> pick(WidgetTester tester, String from, String to) async {
+    final start = tester.getRect(find.textContaining(from, findRichText: true));
+    final end = tester.getRect(find.textContaining(to, findRichText: true));
+    final a = start.centerLeft + const Offset(8, 0);
+    final b = end.centerRight - const Offset(8, 0);
+    await moveTo(tester, a);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    await click(tester, a);
+    await click(tester, b);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> clickAway(WidgetTester tester) async {
+    await click(tester, const Offset(700, 590));
+  }
+
+  testWidgets('picked words are annotated by typing and clicking away', (
     tester,
   ) async {
     await pumpPage(tester);
-    await select(tester, 'First paragraph', 'item two');
+    await pick(tester, 'First paragraph', 'item two');
     expect(find.byType(TextField), findsOneWidget);
 
     tester.testTextInput.enterText('Too long.');
@@ -106,7 +150,7 @@ void main() {
     tester,
   ) async {
     await pumpPage(tester);
-    await select(tester, 'Last paragraph', 'Last paragraph');
+    await pick(tester, 'Last paragraph', 'Last paragraph');
     expect(find.byType(TextField), findsOneWidget);
     await clickAway(tester);
     expect(find.byType(TextField), findsNothing);
@@ -115,7 +159,7 @@ void main() {
 
   testWidgets('text outside a reply is not annotated', (tester) async {
     await pumpPage(tester);
-    await select(tester, 'A prompt', 'A prompt');
+    await pick(tester, 'A prompt', 'A prompt');
     expect(find.byType(TextField), findsNothing);
   });
 
@@ -123,15 +167,15 @@ void main() {
     tester,
   ) async {
     await pumpPage(tester);
-    await select(tester, 'A second reply', 'A second reply');
+    await pick(tester, 'A second reply', 'A second reply');
     tester.testTextInput.enterText('Second.');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNothing);
-    await select(tester, 'some code', 'some code');
+    await pick(tester, 'some code', 'some code');
     tester.testTextInput.enterText('First.');
     await clickAway(tester);
-    await select(tester, 'First paragraph', 'First paragraph');
+    await pick(tester, 'First paragraph', 'First paragraph');
     tester.testTextInput.enterText('Earlier.');
     await clickAway(tester);
     // Each reply's annotations are copied apart, in the order of their text.
@@ -143,11 +187,10 @@ void main() {
     expect(board.export(('session', 2)), '> A second reply.\nSecond.');
 
     // A click on a highlight opens its annotation; emptying it deletes it.
-    await tester.tapAt(
+    await click(
+      tester,
       tester.getCenter(find.textContaining('some code', findRichText: true)),
-      kind: PointerDeviceKind.mouse,
     );
-    await tester.pumpAndSettle();
     expect(find.text('First.'), findsOneWidget);
     await tester.tap(find.byTooltip('Delete this annotation'));
     await tester.pumpAndSettle();
@@ -222,18 +265,19 @@ void main() {
     expect(board.export(('session', 1)), '> some code\n> Last\nBoth.');
   });
 
-  testWidgets('a selection over two replies is not annotated', (tester) async {
+  testWidgets('dragging selects text and annotates nothing', (tester) async {
     await pumpPage(tester);
-    await select(tester, 'Last paragraph', 'A second reply');
+    await select(tester, 'Last paragraph', 'Last paragraph');
     expect(find.byType(TextField), findsNothing);
     expect(board.count, 0);
+    expect(selected, 'Last paragraph.');
   });
 
   testWidgets('clearing annotations closes an open comment box', (
     tester,
   ) async {
     await pumpPage(tester);
-    await select(tester, 'Last paragraph', 'Last paragraph');
+    await pick(tester, 'Last paragraph', 'Last paragraph');
     expect(find.byType(TextField), findsOneWidget);
 
     board.clear();
