@@ -1,0 +1,38 @@
+#!/bin/bash
+# Installs, in sidecar/, the Claude Agent SDK that was made for the claude on
+# PATH. Run it when the app says that the two differ, which they do after
+# Claude Code has updated itself:
+#
+#   tool/sync-sdk
+#
+# The SDK and Claude Code are released together, as 0.3.N and 2.1.N. That is
+# not promised, so the SDK is asked which Claude Code it was made for before
+# it is installed.
+
+set -e
+cd "$(dirname "$0")/../sidecar"
+package=@anthropic-ai/claude-agent-sdk
+
+claude=$(claude --version | grep -o '[0-9]\+\.[0-9]\+\.[0-9]\+' | head -1)
+if [ -z "$claude" ]; then
+  echo "tool/sync-sdk: claude --version did not print a version" >&2
+  exit 1
+fi
+
+have=$(node -p "require('./node_modules/$package/package.json').claudeCodeVersion" 2>/dev/null || true)
+if [ "$have" = "$claude" ]; then
+  echo "The Agent SDK is the one for Claude Code $claude already."
+  exit 0
+fi
+
+sdk="0.3.${claude##*.}"
+for=$(npm view "$package@$sdk" claudeCodeVersion 2>/dev/null || true)
+if [ "$for" != "$claude" ]; then
+  echo "tool/sync-sdk: found no Agent SDK for Claude Code $claude" \
+    "(looked at $package@$sdk, which is for '${for:-nothing}')." \
+    "Pick one from 'npm view $package versions'." >&2
+  exit 1
+fi
+
+npm install --omit=optional --save-exact "$package@$sdk"
+echo "Installed Agent SDK $sdk, for Claude Code $claude. Start the app again."

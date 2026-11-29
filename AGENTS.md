@@ -35,6 +35,13 @@ Things to know:
 - The pointer is ignored in screenshot mode, so nothing is drawn hovered.
 - The app reads the real sessions in `~/.claude/projects`, so `latest` is
   usually the session of the agent taking the screenshot.
+- The sidecar that sends prompts to Claude is not started for a screenshot.
+- To show a conversation that no real session has, write a transcript of
+  your own to `<dir>/projects/<any name>/<id>.jsonl` and run the script with
+  `CLAUDE_CONFIG_DIR=<dir>`. Write each line without spaces after its colons
+  and commas (`json.dumps(line, separators=(',', ':'))`): the session list
+  finds lines by `"type":"user"` and the like, and skips a file that has
+  none.
 - Xvfb renders in software and Mesa warns about DRI3 on stderr. That is
   expected.
 - Xvfb comes from the Fedora package `xorg-x11-server-Xvfb`. Do not use
@@ -116,6 +123,16 @@ Things to know:
   `python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk, Gdk; print(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text())"`
 - If the page is still loading in the first picture, set `TNCODE_LOAD_WAIT`
   to more seconds.
+- What the app and its sidecar print is thrown away, unless `TNCODE_LOG`
+  names a file to keep it in.
+- The box that a prompt to Claude is typed in has the keyboard when the app
+  opens, so `xdotool type` without a click types there, and
+  `xdotool key Return` then sends it. That is a real prompt to a real
+  session: it costs what a prompt costs and stays in the session. To check
+  the box, open a session made for the purpose with `--session=<id>`, one
+  whose directory nothing of value is in.
+- Widget tests cannot send a prompt. `test/agent_test.dart` shows how to
+  stand in for the sidecar and say what the SDK would.
 - `xdotool` and `ffmpeg`, which `shot` uses, must be installed. `Xvfb` is
   needed as for screenshots.
 - Widget tests in `test/` are quicker for checking logic, but they do not

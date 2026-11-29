@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'agent.dart';
+import 'conversation.dart';
 import 'paths.dart';
 import 'sessions.dart';
 
@@ -19,12 +21,14 @@ enum Loaded {
   /// The exchanges of another session than the one that was shown.
   switched,
 
-  /// Changed exchanges of the session that was shown.
+  /// Changed exchanges of the session that was shown, in its transcript or
+  /// in what Claude is saying to a prompt sent from here.
   updated,
 }
 
 /// Which session is open and what of it the page shows. It reads the
-/// sessions when it is made and again whenever a transcript changes.
+/// sessions when it is made and again whenever a transcript changes, and
+/// shows the turn of [agent] as it comes.
 class SessionController extends ChangeNotifier {
   /// Reads the transcripts under [root], which is [claudeProjectsDir] unless
   /// another directory is given.
@@ -32,10 +36,12 @@ class SessionController extends ChangeNotifier {
     String? root,
     this.onlySession,
     this.startProject,
+    this.agent,
     this.onLoaded,
     this.onProblem,
   }) : _store = SessionStore(root: root) {
     _watcher = SessionWatcher(_scheduleLoad, root: root);
+    agent?.addListener(_agentChanged);
     _load();
   }
 
@@ -47,8 +53,11 @@ class SessionController extends ChangeNotifier {
   /// session with the latest message.
   final String? startProject;
 
-  /// Called when a load has changed [exchanges], after the listeners and
-  /// before the page is built again.
+  /// What sends prompts to Claude. Null when the sessions are only read.
+  final Agent? agent;
+
+  /// Called when [exchanges] have changed, after the listeners and before
+  /// the page is built again.
   final void Function(Loaded)? onLoaded;
 
   /// Called with the reason when what was asked for cannot be shown.
@@ -63,9 +72,13 @@ class SessionController extends ChangeNotifier {
   /// Whether a transcript changed while a load was under way.
   bool _stale = false;
 
-  /// The latest exchanges of the session that is shown. Null until the first
-  /// load is done.
-  List<Exchange>? get exchanges => _exchanges;
+  /// The latest exchanges of the session that is shown: those that its
+  /// transcript holds, with the turn of [agent] among them if it is of this
+  /// session. Null until the first load is done.
+  List<Exchange>? get exchanges => _exchanges == null ? null : _shown;
+  List<Exchange> _shown = const [];
+
+  /// The latest exchanges that the transcript of the session holds.
   List<Exchange>? _exchanges;
 
   /// Why the sessions could not be read, if they could not.
@@ -114,16 +127,15 @@ class SessionController extends ChangeNotifier {
   int get entryCount => _entryCount;
   int _entryCount = 0;
 
-  /// Which collapsible entries are open, each named by its session's path and
-  /// its position in the session: a reload makes new entries for a session
-  /// that has changed, and those names carry over to them.
+  /// Which collapsible entries are open, by name: a reload makes new
+  /// entries for a session that has changed, and the transcript comes to
+  /// hold the entries of a turn. Each keeps its name.
   final _expanded = <EntryName>{};
-  var _names = Map<Entry, EntryName>.identity();
 
   /// The name of [entry], which must be one of the [exchanges].
-  EntryName nameOf(Entry entry) => _names[entry]!;
+  EntryName nameOf(Entry entry) => (_shownSession!, entry.id);
 
-  bool isOpen(Entry entry) => _expanded.contains(_names[entry]);
+  bool isOpen(Entry entry) => _expanded.contains(nameOf(entry));
 
   /// Opens a collapsible entry, or closes it if it is open.
   void toggle(Entry entry) {
@@ -148,9 +160,32 @@ class SessionController extends ChangeNotifier {
     if (latest != null) selectSession(latest);
   }
 
+  /// Whether [send] can be used: a session is shown and Claude is not at
+  /// work on the prompt before.
+  bool get canSend =>
+      agent != null && !agent!.busy && _shownInfo != null && !_disposed;
+
+  SessionInfo? get _shownInfo =>
+      _store.sessions.where((s) => s.path == _shownSession).firstOrNull;
+
+  /// Sends [text] to Claude as the next prompt of the session that is shown.
+  void send(String text) {
+    final session = _shownInfo;
+    if (!canSend || session == null) return;
+    agent!.send(session, text);
+  }
+
+  void _agentChanged() {
+    if (_disposed || _exchanges == null) return;
+    _updateRows();
+    notifyListeners();
+    onLoaded?.call(Loaded.updated);
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    agent?.removeListener(_agentChanged);
     _watcher.dispose();
     _loadTimer?.cancel();
     super.dispose();
@@ -263,14 +298,13 @@ class SessionController extends ChangeNotifier {
         (e.toolInput?.toLowerCase().contains(_query) ?? false) ||
         (e.toolResult?.toLowerCase().contains(_query) ?? false);
     final rows = <Object>[];
-    final names = Map<Entry, EntryName>.identity();
     var entryCount = 0;
-    for (final exchange in _exchanges ?? const <Exchange>[]) {
-      final path = exchange.session.path;
-      names[exchange.prompt] = (path, exchange.index);
-      for (final (i, reply) in exchange.replies.indexed) {
-        names[reply] = (path, exchange.index + 1 + i);
-      }
+    final turn = agent?.turn;
+    final loaded = _exchanges ?? const <Exchange>[];
+    _shown = turn != null && turn.session.path == _shownSession
+        ? turn.among(loaded)
+        : loaded;
+    for (final exchange in _shown) {
       final entries = [
         for (final e in [exchange.prompt, ...exchange.replies])
           if (_query.isEmpty || matches(e)) e,
@@ -282,7 +316,6 @@ class SessionController extends ChangeNotifier {
       entryCount += entries.length;
     }
     _rows = rows;
-    _names = names;
     _entryCount = entryCount;
   }
 }

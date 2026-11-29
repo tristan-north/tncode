@@ -1,9 +1,10 @@
 # tncode
 
-A Linux desktop viewer for Claude Code sessions. It reads the transcripts
+A Linux desktop app for Claude Code sessions. It reads the transcripts
 under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) and shows the
 latest prompts of one session, with Claude's replies, and follows the session
-as it is written to.
+as it is written to. The box under the conversation sends a prompt to Claude
+as the next one of that session.
 
 - The bar along the bottom offers the sessions with the latest messages, and
   the project name at the top of the sidebar opens the latest session of
@@ -16,11 +17,49 @@ as it is written to.
 
 Run it with:
 
+    (cd sidecar && npm install --omit=optional)
     flutter run -d linux
 
-The command line options are listed in `lib/launch.dart`, and are printed when
-an argument is not understood. `AGENTS.md` describes how to take a screenshot
-of the app and how to drive it without a window.
+The first line is needed once. It installs the Claude Agent SDK without the
+copy of Claude Code that comes with it: the `claude` on `PATH` is used.
+
+Each release of the SDK is made for one version of Claude Code, which
+updates itself. When the two differ, the app says so above the box that a
+prompt is typed in, and `tool/sync-sdk` installs the SDK that matches.
+
+## Typing to Claude
+
+Enter sends what is in the box and Shift+Enter starts a new line. The reply
+is shown as it is written. One prompt is sent at a time, and every one runs
+in the `auto` permission mode, in the directory of its session.
+
+- When Claude asks something with its AskUserQuestion tool, the questions
+  take the place of the box until they are answered or dismissed.
+- What a subagent does is shown under the tool call that started it.
+- After a reply, the empty box shows what Claude expects to be said next. Tab
+  or the right arrow puts that in the box.
+- A new Claude Code is started for every prompt, and is given the prompt
+  when its MCP servers have connected, so that Claude has their tools from
+  the start. Under the box is how long that took for the last prompt, from
+  sending until Claude Code had it.
+- A tool that auto mode will not decide on, and so asks permission for, is
+  not allowed: there is nothing to ask with yet. A call that was not
+  allowed, here or anywhere else, says so under its name.
+
+The prompts go through `sidecar/sidecar.mjs`, which the app runs with the
+`node` on `PATH` and which passes messages between the app and the
+[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript).
+The top of that file describes the messages. The app looks for the sidecar
+in the directories above its binary, so a build finds the one in this
+directory. `TNCODE_SIDECAR` names another.
+
+The page shows one conversation, which is read from two places: the
+transcript, and for a prompt sent from here the messages of the SDK, which
+come sooner and have the text that is still being written. A message has the
+same id in both, and each entry is named by the id of its message, so an
+entry is shown once, and keeps its name, and with it its comments and
+whether it is open, when the transcript comes to hold it. The app makes up
+the id of the prompt's own message and gives it to the SDK.
 
 ## Code
 
@@ -31,6 +70,13 @@ of the app and how to drive it without a window.
 | `lib/theme.dart` | Colours and text styles |
 | `lib/paths.dart` | Where things are kept on disk |
 | `lib/sessions.dart` | Reading the transcripts |
+| `lib/conversation.dart` | The entries of a conversation, made from its messages |
+| `sidecar/sidecar.mjs` | Passes messages between the app and the Claude Agent SDK |
+| `lib/sidecar.dart` | Running the sidecar |
+| `lib/agent.dart` | Sending a prompt to Claude and holding what comes back |
+| `lib/live_turn.dart` | The prompt that was sent and its replies so far, and putting them among those of the transcript |
+| `lib/composer.dart` | The box that a prompt is typed in |
+| `lib/questions.dart`, `lib/question_panel.dart` | The questions Claude asks, and answering them |
 | `lib/session_controller.dart` | Which session is open and what of it is shown |
 | `lib/home_page.dart` | The page: top bar, search, the list of exchanges |
 | `lib/entry_widgets.dart` | The messages, tool calls and other entries of an exchange |

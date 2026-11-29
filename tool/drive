@@ -13,7 +13,8 @@
 # `shot <file.png>` defined to write a picture of the window, and with a
 # short wait after each xdotool command. The app is stopped when the script
 # ends. Runs the debug build unless TNCODE_BUILD says
-# otherwise (TNCODE_BUILD=release).
+# otherwise (TNCODE_BUILD=release). What the app and its sidecar print goes
+# to the file that TNCODE_LOG names, if it is set.
 
 app="$(dirname "$0")/../build/linux/x64/${TNCODE_BUILD:-debug}/bundle/tncode"
 
@@ -29,7 +30,7 @@ export DISPLAY=":$display" GDK_BACKEND=x11
 # The script is read before the app starts, which would otherwise inherit
 # standard input.
 script="$(cat)"
-"$app" "$@" < /dev/null &> /dev/null &
+"$app" "$@" < /dev/null &> "${TNCODE_LOG:-/dev/null}" &
 pid=$!
 
 if ! window=$(timeout 10 xdotool search --sync --onlyvisible --pid "$pid" | head -1) ||

@@ -44,3 +44,20 @@ String? defaultNotesPath() {
       _env('XDG_DATA_HOME') ?? (home == null ? null : '$home/.local/share');
   return data == null ? null : '$data/tncode/notes.json';
 }
+
+/// The script of the sidecar, which passes messages between the app and the
+/// Claude Agent SDK: the file that `TNCODE_SIDECAR` names, or else
+/// `sidecar/sidecar.mjs` in the nearest directory above the app's binary
+/// that has one, which for a build is the directory of the source. Null when
+/// there is none.
+String? sidecarScript() {
+  final named = _env('TNCODE_SIDECAR');
+  if (named != null) return named;
+  var dir = File(Platform.resolvedExecutable).parent;
+  while (true) {
+    final script = File('${dir.path}/sidecar/sidecar.mjs');
+    if (script.existsSync()) return script.path;
+    if (dir.parent.path == dir.path) return null;
+    dir = dir.parent;
+  }
+}

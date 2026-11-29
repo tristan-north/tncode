@@ -50,12 +50,12 @@ void main() {
                 children: [
                   const Text('A prompt, which cannot be annotated.'),
                   Annotatable(
-                    name: ('session', 1),
+                    name: ('session', '1'),
                     board: board,
                     child: const MarkdownText(_reply),
                   ),
                   Annotatable(
-                    name: ('session', 2),
+                    name: ('session', '2'),
                     board: board,
                     child: const MarkdownText('A second reply.'),
                   ),
@@ -138,7 +138,7 @@ void main() {
     expect(find.byType(TextField), findsNothing);
     expect(board.count, 1);
     expect(
-      board.export(('session', 1)),
+      board.export(('session', '1')),
       '> First paragraph with bold and code in it.\n'
       '> • item one\n'
       '> • item two\n'
@@ -180,11 +180,11 @@ void main() {
     await clickAway(tester);
     // Each reply's annotations are copied apart, in the order of their text.
     expect(
-      board.export(('session', 1)),
+      board.export(('session', '1')),
       '> First paragraph with bold and code in it.\nEarlier.\n\n'
       '> some code\nFirst.',
     );
-    expect(board.export(('session', 2)), '> A second reply.\nSecond.');
+    expect(board.export(('session', '2')), '> A second reply.\nSecond.');
 
     // A click on a highlight opens its annotation; emptying it deletes it.
     await click(
@@ -194,7 +194,7 @@ void main() {
     expect(find.text('First.'), findsOneWidget);
     await tester.tap(find.byTooltip('Delete this annotation'));
     await tester.pumpAndSettle();
-    expect(board.countIn(('session', 1)), 1);
+    expect(board.countIn(('session', '1')), 1);
     expect(board.count, 2);
   });
 
@@ -227,7 +227,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(
-      board.export(('session', 1)),
+      board.export(('session', '1')),
       '> First paragraph with bold and code in it.\n> • item\nPicked.',
     );
   });
@@ -249,7 +249,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(
-      board.export(('session', 1)),
+      board.export(('session', '1')),
       '> it.\n> • item\nTo the end of the line.',
     );
 
@@ -263,9 +263,9 @@ void main() {
     tester.testTextInput.enterText('To the end.');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expect(board.countIn(('session', 1)), 2);
+    expect(board.countIn(('session', '1')), 2);
     expect(
-      board.export(('session', 1)),
+      board.export(('session', '1')),
       contains('> some code\n> Last paragraph.\nTo the end.'),
     );
   });
@@ -293,7 +293,7 @@ void main() {
     tester.testTextInput.enterText('Both.');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expect(board.export(('session', 1)), '> some code\n> Last\nBoth.');
+    expect(board.export(('session', '1')), '> some code\n> Last\nBoth.');
   });
 
   testWidgets('dragging selects text and annotates nothing', (tester) async {

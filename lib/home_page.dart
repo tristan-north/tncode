@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'agent.dart';
 import 'annotation_layer.dart';
 import 'annotations.dart';
+import 'composer.dart';
 import 'entry_widgets.dart';
 import 'launch.dart';
 import 'notes.dart';
@@ -13,6 +16,7 @@ import 'paths.dart';
 import 'project_picker.dart';
 import 'session_bar.dart';
 import 'session_controller.dart';
+import 'conversation.dart';
 import 'sessions.dart';
 
 class HomePage extends StatefulWidget {
@@ -26,6 +30,10 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   late final SessionController _controller;
+
+  /// What types to Claude.
+  final _agent = Agent();
+  late final AppLifecycleListener _lifecycle;
 
   /// False from when the exchanges load until the view has scrolled to its
   /// end.
@@ -49,14 +57,27 @@ class _HomePageState extends State<HomePage> {
     _controller = SessionController(
       onlySession: options.session,
       startProject: options.project,
+      agent: _agent,
       onLoaded: _loaded,
       onProblem: options.fail,
     )..addListener(_changed);
+    // A screenshot sends nothing.
+    if (options.screenshot == null) _agent.start();
+    // The sidecar is stopped with the app. Should the app be killed, the
+    // sidecar stops by itself when its input closes.
+    _lifecycle = AppLifecycleListener(
+      onExitRequested: () async {
+        _agent.stop();
+        return AppExitResponse.exit;
+      },
+    );
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _controller.dispose();
+    _agent.dispose();
     _scroll.dispose();
     _searchField.dispose();
     _searchFocus.dispose();
@@ -113,6 +134,12 @@ class _HomePageState extends State<HomePage> {
     _noteFocus.requestFocus();
   }
 
+  /// Sends [text] to Claude and shows it, wherever the view was.
+  void _send(String text) {
+    _controller.send(text);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
   void _scrollToTop() {
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
@@ -161,7 +188,21 @@ class _HomePageState extends State<HomePage> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(child: _buildBody()),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: _buildBody()),
+                          if (_controller.session != null)
+                            Composer(
+                              agent: _agent,
+                              session: _controller.session,
+                              canSend: _controller.canSend,
+                              onSend: _send,
+                            ),
+                        ],
+                      ),
+                    ),
                     if (_showNotes)
                       NotesSidebar(
                         notes: _notes,

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'conversation.dart';
 import 'paths.dart';
 
 /// Reads Claude Code session transcripts from `~/.claude/projects`.
@@ -31,44 +32,6 @@ class SessionInfo {
 
   /// When the last message of the conversation was written.
   final DateTime lastActivity;
-}
-
-/// An image attached to a message, with its pixel size when the file format
-/// is one we can read it from, so the view can reserve its space before the
-/// image has been decoded.
-class EntryImage {
-  EntryImage(this.bytes, this.width, this.height);
-
-  final Uint8List bytes;
-  final int? width;
-  final int? height;
-}
-
-/// An entry, named by its session's path and its position in the session.
-typedef EntryName = (String, int);
-
-enum EntryKind { user, assistant, thinking, tool, output, note }
-
-class Entry {
-  Entry(
-    this.kind,
-    this.text, {
-    this.time,
-    this.images = const [],
-    this.toolName,
-    this.toolInput,
-  });
-
-  final EntryKind kind;
-
-  /// The message text. For tools this is the one-line summary of the call.
-  final String text;
-  final DateTime? time;
-  final List<EntryImage> images;
-  final String? toolName;
-  final String? toolInput;
-  String? toolResult;
-  bool toolError = false;
 }
 
 /// The size and modification time of a transcript, which tell whether it has
@@ -209,14 +172,12 @@ class SessionWatcher {
 /// A prompt and everything that followed it, up to the next prompt of its
 /// session.
 class Exchange {
-  Exchange(this.session, this.index, this.prompt);
+  Exchange(this.session, this.prompt, {List<Entry>? replies})
+    : replies = replies ?? [];
 
   final SessionInfo session;
-
-  /// The position of the prompt among the entries of its session.
-  final int index;
   final Entry prompt;
-  final List<Entry> replies = [];
+  final List<Entry> replies;
 
   DateTime get time => prompt.time ?? session.lastActivity;
 
@@ -235,9 +196,9 @@ List<Exchange> _exchanges(SessionInfo session) {
   } on FileSystemException {
     return exchanges; // Unreadable file: leave it out.
   }
-  for (final (index, entry) in entries.indexed) {
+  for (final entry in entries) {
     if (entry.kind == EntryKind.user) {
-      exchanges.add(Exchange(session, index, entry));
+      exchanges.add(Exchange(session, entry));
     } else if (exchanges.isNotEmpty) {
       exchanges.last.replies.add(entry);
     }
@@ -426,9 +387,8 @@ SessionInfo? _scanSession(File file) {
         if (!_isOwnMessage(json)) continue;
         hasConversation = true;
         if (firstPrompt != null) continue;
-        final entries = <Entry>[];
-        _addUserMessage(json, entries, {});
-        final text = entries
+        final message = ConversationBuilder()..addUser(json);
+        final text = message.entries
             .where((e) => e.kind == EntryKind.user && e.text.isNotEmpty)
             .map((e) => e.text)
             .firstOrNull;
@@ -449,7 +409,7 @@ SessionInfo? _scanSession(File file) {
     if (line.kinds & (_userLine | _assistantLine) == 0) continue;
     final json = _decodeLine(bytes, line);
     if (json == null || !_isOwnMessage(json)) continue;
-    lastActivity = _time(json);
+    lastActivity = messageTime(json);
     if (lastActivity != null) break;
   }
 
@@ -473,261 +433,19 @@ SessionInfo? _scanSession(File file) {
 // ---------------------------------------------------------------------------
 // Conversation
 
-const _maxResultChars = 20000;
-
 /// The entries of the transcript at [path], in the order they were written.
 List<Entry> _parseConversation(String path) {
-  final entries = <Entry>[];
-  final tools = <String, Entry>{};
+  final conversation = ConversationBuilder();
   for (final line in _lines(path)) {
     final json = _decode(line);
     if (json == null) continue;
     if (json['isSidechain'] == true || json['isMeta'] == true) continue;
     switch (json['type']) {
       case 'user':
-        _addUserMessage(json, entries, tools);
+        conversation.addUser(json);
       case 'assistant':
-        _addAssistantMessage(json, entries, tools);
+        conversation.addAssistant(json);
     }
   }
-  return entries;
-}
-
-DateTime? _time(Map<String, dynamic> json) {
-  final value = json['timestamp'];
-  return value is String ? DateTime.tryParse(value)?.toLocal() : null;
-}
-
-void _addAssistantMessage(
-  Map<String, dynamic> json,
-  List<Entry> entries,
-  Map<String, Entry> tools,
-) {
-  final message = json['message'];
-  if (message is! Map) return;
-  final content = message['content'];
-  if (content is! List) return;
-  final time = _time(json);
-
-  for (final block in content.whereType<Map>()) {
-    switch (block['type']) {
-      case 'text':
-        final text = (block['text'] as String? ?? '').trim();
-        if (text.isNotEmpty) {
-          entries.add(Entry(EntryKind.assistant, text, time: time));
-        }
-      case 'thinking':
-        final text = (block['thinking'] as String? ?? '').trim();
-        if (text.isNotEmpty) {
-          entries.add(Entry(EntryKind.thinking, text, time: time));
-        }
-      case 'tool_use':
-        final name = block['name'] as String? ?? 'tool';
-        final input = block['input'];
-        final entry = Entry(
-          EntryKind.tool,
-          _toolSummary(input),
-          time: time,
-          toolName: name,
-          toolInput: _toolInputText(input),
-        );
-        entries.add(entry);
-        final id = block['id'];
-        if (id is String) tools[id] = entry;
-    }
-  }
-}
-
-void _addUserMessage(
-  Map<String, dynamic> json,
-  List<Entry> entries,
-  Map<String, Entry> tools,
-) {
-  final content = (json['message'] as Map?)?['content'];
-  final time = _time(json);
-  final compacted = json['isCompactSummary'] == true;
-
-  final texts = <String>[];
-  final images = <EntryImage>[];
-  if (content is String) {
-    texts.add(content);
-  } else if (content is List) {
-    for (final block in content.whereType<Map>()) {
-      switch (block['type']) {
-        case 'text':
-          texts.add(block['text'] as String? ?? '');
-        case 'image':
-          final image = _decodeImage(block);
-          if (image != null) images.add(image);
-        case 'tool_result':
-          final tool = tools[block['tool_use_id']];
-          if (tool != null) {
-            tool.toolResult = _toolResultText(block['content']);
-            tool.toolError = block['is_error'] == true;
-          }
-      }
-    }
-  }
-
-  if (compacted) {
-    entries.add(Entry(EntryKind.note, texts.join('\n\n').trim(), time: time));
-    return;
-  }
-
-  var addedImages = false;
-  for (final raw in texts) {
-    final entry = _classifyUserText(raw, time, addedImages ? const [] : images);
-    if (entry == null) continue;
-    entries.add(entry);
-    addedImages = true;
-  }
-  if (!addedImages && images.isNotEmpty) {
-    entries.add(Entry(EntryKind.user, '', time: time, images: images));
-  }
-}
-
-String? _tag(String text, String tag) {
-  final match = RegExp('<$tag>(.*?)</$tag>', dotAll: true).firstMatch(text);
-  return match?.group(1)?.trim();
-}
-
-final _ansi = RegExp(r'\x1B\[[0-9;?]*[A-Za-z]');
-final _reminder = RegExp(
-  r'<system-reminder>.*?</system-reminder>',
-  dotAll: true,
-);
-
-/// Turns the raw text of a user turn into what the person actually saw or
-/// typed: slash commands, shell escapes and their output are stored wrapped in
-/// tags, and some turns are bookkeeping that never appeared on screen.
-Entry? _classifyUserText(String raw, DateTime? time, List<EntryImage> images) {
-  final text = raw.replaceAll(_reminder, '').trim();
-  if (text.isEmpty || text.startsWith('<local-command-caveat>')) return null;
-
-  final command = _tag(text, 'command-name');
-  if (command != null) {
-    final args = _tag(text, 'command-args') ?? '';
-    return Entry(EntryKind.user, '$command $args'.trim(), time: time);
-  }
-
-  final bashInput = _tag(text, 'bash-input');
-  if (bashInput != null) {
-    return Entry(EntryKind.user, '! $bashInput', time: time);
-  }
-
-  if (text.startsWith('<local-command-stdout>') ||
-      text.startsWith('<local-command-stderr>') ||
-      text.startsWith('<bash-stdout>') ||
-      text.startsWith('<bash-stderr>')) {
-    final output = text
-        .replaceAll(RegExp(r'</?(local-command|bash)-std(out|err)>'), '')
-        .replaceAll(_ansi, '')
-        .trim();
-    return output.isEmpty ? null : Entry(EntryKind.output, output, time: time);
-  }
-
-  if (text.startsWith('<task-notification>')) {
-    final summary = _tag(text, 'summary') ?? 'Background task finished';
-    return Entry(EntryKind.note, summary, time: time);
-  }
-
-  return Entry(EntryKind.user, text, time: time, images: images);
-}
-
-EntryImage? _decodeImage(Map block) {
-  final source = block['source'];
-  if (source is! Map || source['type'] != 'base64') return null;
-  final data = source['data'];
-  if (data is! String) return null;
-  final Uint8List bytes;
-  try {
-    bytes = base64Decode(data);
-  } on FormatException {
-    return null;
-  }
-  final size = _imageSize(bytes);
-  return EntryImage(bytes, size?.$1, size?.$2);
-}
-
-/// Reads the pixel size from a PNG, GIF or JPEG header.
-(int, int)? _imageSize(Uint8List b) {
-  final data = ByteData.sublistView(b);
-  // PNG: signature, then the IHDR chunk holding width and height.
-  if (b.length >= 24 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E) {
-    return (data.getUint32(16), data.getUint32(20));
-  }
-  // GIF: "GIF", version, then little-endian width and height.
-  if (b.length >= 10 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) {
-    return (data.getUint16(6, Endian.little), data.getUint16(8, Endian.little));
-  }
-  // JPEG: walk the segments to the start-of-frame one.
-  if (b.length >= 4 && b[0] == 0xFF && b[1] == 0xD8) {
-    var i = 2;
-    while (i + 9 < b.length && b[i] == 0xFF) {
-      final marker = b[i + 1];
-      final isFrame =
-          marker >= 0xC0 &&
-          marker <= 0xCF &&
-          marker != 0xC4 &&
-          marker != 0xC8 &&
-          marker != 0xCC;
-      if (isFrame) return (data.getUint16(i + 7), data.getUint16(i + 5));
-      i += 2 + data.getUint16(i + 2);
-    }
-  }
-  return null;
-}
-
-String _toolSummary(Object? input) {
-  if (input is! Map) return '';
-  for (final key in const [
-    'command',
-    'file_path',
-    'pattern',
-    'description',
-    'query',
-    'url',
-    'skill',
-    'prompt',
-  ]) {
-    final value = input[key];
-    if (value is String && value.isNotEmpty) {
-      return value.replaceAll(RegExp(r'\s+'), ' ');
-    }
-  }
-  return input.values.whereType<String>().firstOrNull ?? '';
-}
-
-String _toolInputText(Object? input) {
-  if (input is Map && input.length == 1 && input.values.first is String) {
-    return input.values.first as String;
-  }
-  return const JsonEncoder.withIndent('  ').convert(input);
-}
-
-String _toolResultText(Object? content) {
-  String text;
-  if (content is String) {
-    text = content;
-  } else if (content is List) {
-    text = content
-        .whereType<Map>()
-        .map(
-          (b) => switch (b['type']) {
-            'text' => b['text'] as String? ?? '',
-            'image' => '[image]',
-            _ => '',
-          },
-        )
-        .join('\n');
-  } else {
-    text = '';
-  }
-  text = text.replaceAll(_ansi, '').trimRight();
-  if (text.length > _maxResultChars) {
-    final dropped = text.length - _maxResultChars;
-    text =
-        '${text.substring(0, _maxResultChars)}\n… ($dropped more characters)';
-  }
-  return text;
+  return conversation.entries;
 }

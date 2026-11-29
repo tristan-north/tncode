@@ -1,0 +1,237 @@
+// Passes messages between the tncode app and the Claude Agent SDK. It holds
+// no state of the conversation and decides nothing: the app says what to
+// send, and everything the SDK says comes back as it is.
+//
+// Each line of stdin and of stdout is one JSON object. Logs go to stderr.
+//
+// From the app:
+//   {type: "send", prompt, text, cwd, session}
+//       Send `text` as the next prompt of the session with id `session`, or
+//       of a new session when it is null, with `cwd` as the working
+//       directory. `prompt` is a UUID that the app makes up. It becomes the
+//       id of the prompt's message in the transcript of the session, and it
+//       comes back on what follows.
+//   {type: "reply", request, result}
+//       The answer to an "ask": a PermissionResult of the SDK.
+//
+// To the app:
+//   {type: "ready", claude, claudeVersion, sdkMadeFor}
+//       Once, with the path of the claude in use, its version, and the
+//       version of Claude Code that the SDK here was made for. Either
+//       version is null when it could not be found out.
+//   {type: "fatal", message}       Cannot start. The sidecar then exits.
+//   {type: "message", prompt, message}
+//       A message of the SDK (an SDKMessage), unchanged.
+//   {type: "ask", prompt, request, tool, input}
+//       The SDK asks whether `tool` may be used with `input` (its canUseTool).
+//       AskUserQuestion comes this way. Answer with a "reply".
+//   {type: "done", prompt}         The SDK has no more messages for the prompt.
+//   {type: "error", prompt, message}
+//       The SDK threw, and has no more messages for the prompt.
+//
+// The sidecar exits when its stdin closes, which is when the app has gone.
+
+import { execFileSync } from 'node:child_process';
+import { accessSync, constants, readFileSync, statSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const emit = (message) => process.stdout.write(JSON.stringify(message) + '\n');
+const log = (...args) => console.error('sidecar:', ...args);
+// Nothing but emit may write to stdout.
+console.log = console.info = console.debug = console.error;
+
+function fatal(message) {
+  emit({ type: 'fatal', message });
+  process.exit(1);
+}
+
+/** The absolute path of the first `claude` on PATH, or null. */
+function findClaude() {
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    if (!dir) continue;
+    const path = join(dir, 'claude');
+    try {
+      accessSync(path, constants.X_OK);
+      if (statSync(path).isFile()) return path;
+    } catch {
+      // Not here.
+    }
+  }
+  return null;
+}
+
+const claude = findClaude();
+if (!claude) {
+  fatal('There is no claude on PATH. Install Claude Code, or add it to PATH.');
+}
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+/** The version that `claude --version` prints, or null. */
+function claudeVersion() {
+  try {
+    const printed = execFileSync(claude, ['--version'], {
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    return printed.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The version of Claude Code that the SDK says it was made for, or null. */
+function sdkMadeFor() {
+  try {
+    const manifest = join(
+      here,
+      'node_modules/@anthropic-ai/claude-agent-sdk/package.json',
+    );
+    return JSON.parse(readFileSync(manifest, 'utf8')).claudeCodeVersion ?? null;
+  } catch {
+    return null;
+  }
+}
+
+let query;
+try {
+  ({ query } = await import('@anthropic-ai/claude-agent-sdk'));
+} catch (error) {
+  fatal(
+    `The Claude Agent SDK could not be loaded (${error.message}). ` +
+      `Run "npm install --omit=optional" in ${here}.`,
+  );
+}
+
+/** The queries under way. */
+const queries = new Set();
+
+/** What each "ask" that is not answered yet is resolved with, by request. */
+const asks = new Map();
+let lastRequest = 0;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Waits until the MCP servers of the query that `running` returns have
+ * connected, or have had long enough.
+ *
+ * Claude Code connects them while it goes on, and does not wait for them. A
+ * prompt that is sent at once reaches Claude without their tools, among them
+ * those of the claude.ai connectors. The servers are not listed from the
+ * start, so none listed is waited on for a while too.
+ */
+async function mcpServersConnected(running) {
+  const listedBy = 2000;
+  const connectedBy = 10000;
+  const start = Date.now();
+  for (;;) {
+    // The first wait also lets query() return the query asked of here.
+    await sleep(100);
+    const waited = Date.now() - start;
+    let servers;
+    try {
+      servers = await running().mcpServerStatus();
+    } catch (error) {
+      return log('could not ask for the MCP servers:', error?.message ?? error);
+    }
+    const connecting = servers.filter((server) => server.status === 'pending');
+    if (servers.length === 0 ? waited >= listedBy : connecting.length === 0) return;
+    if (waited >= connectedBy) {
+      const names = connecting.map((server) => server.name).join(', ');
+      return log('sent the prompt before these MCP servers connected:', names);
+    }
+  }
+}
+
+async function send({ prompt, text, cwd, session }) {
+  // The prompt is given as a message, where plain text would do, for it to
+  // have the id that the app gave it, and to be given when the MCP servers
+  // are there.
+  async function* messages() {
+    await mcpServersConnected(() => running);
+    yield {
+      type: 'user',
+      uuid: prompt,
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+    };
+  }
+
+  const canUseTool = (tool, input, { signal }) =>
+    new Promise((resolve) => {
+      const request = ++lastRequest;
+      asks.set(request, resolve);
+      signal.addEventListener('abort', () => {
+        if (asks.delete(request)) {
+          resolve({ behavior: 'deny', message: 'The request was cancelled.' });
+        }
+      });
+      emit({ type: 'ask', prompt, request, tool, input });
+    });
+
+  let running;
+  try {
+    running = query({
+      prompt: messages(),
+      options: {
+        cwd,
+        resume: session ?? undefined,
+        pathToClaudeCodeExecutable: claude,
+        permissionMode: 'auto',
+        systemPrompt: { type: 'preset', preset: 'claude_code' },
+        includePartialMessages: true,
+        promptSuggestions: true,
+        canUseTool,
+        stderr: (data) => process.stderr.write(data),
+      },
+    });
+    queries.add(running);
+    // The prompt suggestion comes after the result, so the messages are read
+    // until there are no more.
+    for await (const message of running) emit({ type: 'message', prompt, message });
+    emit({ type: 'done', prompt });
+  } catch (error) {
+    log(error);
+    emit({ type: 'error', prompt, message: String(error?.message ?? error) });
+  } finally {
+    queries.delete(running);
+  }
+}
+
+function reply({ request, result }) {
+  const resolve = asks.get(request);
+  if (!resolve) return log('reply to unknown request', request);
+  asks.delete(request);
+  resolve(result);
+}
+
+function shutDown() {
+  for (const running of queries) running.close();
+  process.exit(0);
+}
+
+const lines = createInterface({ input: process.stdin });
+lines.on('line', (line) => {
+  let request;
+  try {
+    request = JSON.parse(line);
+  } catch {
+    return log('not JSON:', line);
+  }
+  if (request?.type === 'send') send(request);
+  else if (request?.type === 'reply') reply(request);
+  else log('unknown request:', line);
+});
+lines.on('close', shutDown);
+process.on('SIGTERM', shutDown);
+process.on('SIGINT', shutDown);
+
+emit({
+  type: 'ready',
+  claude,
+  claudeVersion: claudeVersion(),
+  sdkMadeFor: sdkMadeFor(),
+});

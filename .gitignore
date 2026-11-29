@@ -46,3 +46,6 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# The Agent SDK that the sidecar uses: npm install --omit=optional
+/sidecar/node_modules/

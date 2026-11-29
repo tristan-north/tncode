@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-import 'sessions.dart' show EntryName;
+import 'conversation.dart' show EntryName;
 
 /// A stretch of one reply that an annotation is about. [start] and [end]
 /// count characters of the reply's text as it is displayed, which is not its

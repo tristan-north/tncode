@@ -6,7 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'annotations.dart';
-import 'sessions.dart' show EntryName;
+import 'conversation.dart' show EntryName;
 
 /// The highlighter colour of annotated text.
 const highlightColor = Color(0xFFFFB02E);

@@ -3,8 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tncode/agent.dart';
+import 'package:tncode/conversation.dart';
 import 'package:tncode/session_controller.dart';
 import 'package:tncode/sessions.dart';
+import 'package:tncode/sidecar.dart';
 
 var _second = 0;
 
@@ -43,6 +46,27 @@ List<String> _exchange(String prompt, {String cwd = '/home/me/dev/app'}) => [
   _assistant([_text('Reply to $prompt')]),
 ];
 
+/// Stands in for the sidecar.
+class _FakeSidecar implements Sidecar {
+  _FakeSidecar(this.say);
+
+  final void Function(Map<String, dynamic>) say;
+  final sent = <Map<String, Object?>>[];
+
+  @override
+  void send(Map<String, Object?> message) => sent.add(message);
+
+  @override
+  void kill() {}
+
+  /// The id of the prompt that was sent.
+  String get prompt => sent.single['prompt'] as String;
+
+  /// Says a message of the SDK for the prompt that was sent.
+  void message(Map<String, Object?> message) =>
+      say({'type': 'message', 'prompt': prompt, 'message': message});
+}
+
 void main() {
   late Directory root;
   late SessionController controller;
@@ -76,11 +100,16 @@ void main() {
     return waiting.future.timeout(const Duration(seconds: 5));
   }
 
-  Future<void> start({String? onlySession, String? startProject}) {
+  Future<void> start({
+    String? onlySession,
+    String? startProject,
+    Agent? agent,
+  }) {
     controller = SessionController(
       root: root.path,
       onlySession: onlySession,
       startProject: startProject,
+      agent: agent,
       onLoaded: (kind) {
         loads.add(kind);
         loaded?.complete();
@@ -211,7 +240,7 @@ void main() {
     // The entries are new ones, and the tool call is still open.
     final again = controller.rows.whereType<Entry>().elementAt(1);
     expect(again, isNot(same(tool)));
-    expect(controller.nameOf(again), (file.path, 1));
+    expect(controller.nameOf(again), (file.path, '#1'));
     expect(controller.isOpen(again), isTrue);
   });
 
@@ -232,5 +261,106 @@ void main() {
     expect(controller.sessions.last.title, 'B');
     expect(controller.rows, same(rows));
     expect(loads, [Loaded.first]);
+  });
+
+  /// A line of a transcript, or a message of the SDK, with an id.
+  Map<String, Object?> message(String type, String uuid, Object content) => {
+    'type': type,
+    'uuid': uuid,
+    'timestamp': _stamp(),
+    'cwd': root.path,
+    'message': {'role': type, 'content': content},
+  };
+
+  test('shows a prompt sent to Claude and its replies as they come, each '
+      'once when the transcript holds it too', () async {
+    _FakeSidecar? sidecar;
+    final agent = Agent(
+      start: ({required onMessage, required onExit}) async =>
+          sidecar = _FakeSidecar(onMessage),
+    );
+    addTearDown(agent.dispose);
+    // The directory of the session has to be there to send from.
+    write('a', _exchange('one', cwd: root.path));
+    await start(agent: agent);
+    expect(controller.canSend, isTrue);
+
+    controller.send('two');
+    expect(texts(), ['one', 'ls one', 'Reply to one', 'two']);
+    expect(controller.exchanges, hasLength(2));
+    expect(controller.canSend, isFalse);
+    await pumpEventQueue();
+    expect(sidecar!.sent.single['session'], 'a');
+    expect(sidecar!.sent.single['cwd'], root.path);
+
+    final call = message('assistant', 'call', [_tool('ls two')]);
+    final reply = message('assistant', 'reply', [_text('Reply to two')]);
+    sidecar!.message(call);
+    expect(texts(), ['one', 'ls one', 'Reply to one', 'two', 'ls two']);
+    final tool = controller.rows.last as Entry;
+    controller.toggle(tool);
+    final name = controller.nameOf(tool);
+    expect(name, (controller.session, 'call/0'));
+
+    // The transcript gets the prompt and the call while Claude is at work.
+    write('a', [
+      jsonEncode(message('user', sidecar!.prompt, 'two')),
+      jsonEncode(call),
+    ], append: true);
+    await nextLoad();
+    expect(texts(), ['one', 'ls one', 'Reply to one', 'two', 'ls two']);
+    expect(controller.exchanges, hasLength(2));
+
+    sidecar!.message(reply);
+    sidecar!.message({'type': 'result', 'subtype': 'success'});
+    expect(controller.canSend, isTrue);
+    final all = [
+      'one',
+      'ls one',
+      'Reply to one',
+      'two',
+      'ls two',
+      'Reply to two',
+    ];
+    expect(texts(), all);
+
+    // Nothing changes when the transcript holds the rest, and the call
+    // that was opened while it came is still open.
+    write('a', [jsonEncode(reply)], append: true);
+    await nextLoad();
+    expect(texts(), all);
+    final again = controller.rows.whereType<Entry>().elementAt(4);
+    expect(controller.nameOf(again), name);
+    expect(controller.isOpen(again), isTrue);
+  });
+
+  test('shows a turn in its own session alone', () async {
+    _FakeSidecar? sidecar;
+    final agent = Agent(
+      start: ({required onMessage, required onExit}) async =>
+          sidecar = _FakeSidecar(onMessage),
+    );
+    addTearDown(agent.dispose);
+    write('a', _exchange('one', cwd: root.path));
+    write('b', _exchange('other', cwd: root.path));
+    await start(agent: agent);
+    final other = controller.sessions.first;
+    final sentTo = controller.sessions.last;
+    controller.selectSession(sentTo);
+    await nextLoad();
+
+    // A slash command, which the transcript does not show.
+    controller.send('/context');
+    await pumpEventQueue();
+    sidecar!.message(message('assistant', 'usage', [_text('Context usage')]));
+    sidecar!.message({'type': 'result', 'subtype': 'success'});
+    expect(texts().sublist(3), ['/context', 'Context usage']);
+
+    controller.selectSession(other);
+    await nextLoad();
+    expect(texts(), ['other', 'ls other', 'Reply to other']);
+    controller.selectSession(sentTo);
+    await nextLoad();
+    expect(texts().sublist(3), ['/context', 'Context usage']);
   });
 }

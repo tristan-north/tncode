@@ -1,0 +1,399 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+/// The entries of a conversation, made from its messages. A message has the
+/// same form in a transcript as when the Agent SDK passes it on, so both are
+/// read here.
+
+/// An image attached to a message, with its pixel size when the file format
+/// is one we can read it from, so the view can reserve its space before the
+/// image has been decoded.
+class EntryImage {
+  EntryImage(this.bytes, this.width, this.height);
+
+  final Uint8List bytes;
+  final int? width;
+  final int? height;
+}
+
+/// An entry, named by its session's path and its [Entry.id].
+typedef EntryName = (String, String);
+
+enum EntryKind {
+  user,
+  assistant,
+  thinking,
+  tool,
+  output,
+  note,
+
+  /// Why a turn that was sent from the app ended badly.
+  problem,
+}
+
+class Entry {
+  Entry(
+    this.kind,
+    this.text, {
+    required this.id,
+    this.time,
+    this.images = const [],
+    this.toolName,
+    this.toolInput,
+  });
+
+  /// What tells the entry from the others of its session. It is made from
+  /// the id of the message that the entry comes from, so the entry has the
+  /// same one whenever and wherever its message is read: in a transcript,
+  /// in the same transcript when it has grown, or as the Agent SDK sends it.
+  final String id;
+
+  final EntryKind kind;
+
+  /// The message text. For tools this is the one-line summary of the call.
+  final String text;
+  final DateTime? time;
+  final List<EntryImage> images;
+  final String? toolName;
+  final String? toolInput;
+  String? toolResult;
+  bool toolError = false;
+
+  /// Whether the call was not made because it was not allowed: by a rule,
+  /// by the user, or by whoever answered for the user.
+  bool toolDenied = false;
+
+  /// For the call that starts a subagent, what the subagent has said and
+  /// done. Only a turn that is under way has these: a transcript keeps them
+  /// in a file of their own, which is not read.
+  final List<Entry> children = [];
+}
+
+const _maxResultChars = 20000;
+
+/// When a message was written.
+DateTime? messageTime(Map<String, dynamic> json) {
+  final value = json['timestamp'];
+  return value is String ? DateTime.tryParse(value)?.toLocal() : null;
+}
+
+/// Makes [entries] from the messages of a conversation, given in the order
+/// they were written.
+class ConversationBuilder {
+  /// [scope] goes before the ids of entries whose messages have no id of
+  /// their own, to keep them apart from those of another builder.
+  ConversationBuilder({this.scope = ''});
+
+  final String scope;
+  final entries = <Entry>[];
+
+  /// How many entries have been given an id.
+  int _named = 0;
+
+  /// The id of the entry made from the block at [block] of [json]. A message
+  /// without an id, which Claude Code does not write, names its entries by
+  /// their position in the conversation.
+  String _id(Map<String, dynamic> json, int block) {
+    final position = _named++;
+    final uuid = json['uuid'];
+    return uuid is String ? '$uuid/$block' : '$scope#$position';
+  }
+
+  /// The tool calls so far, by id, for their results to be added to.
+  final _tools = <String, Entry>{};
+
+  /// Where the entries of [json] go: under the call that started the
+  /// subagent, for a message of a subagent.
+  List<Entry> _target(Map<String, dynamic> json) =>
+      _tools[json['parent_tool_use_id']]?.children ?? entries;
+
+  /// Adds a message of Claude's: its text, thinking and tool calls.
+  void addAssistant(Map<String, dynamic> json) {
+    final message = json['message'];
+    if (message is! Map) return;
+    final content = message['content'];
+    if (content is! List) return;
+    final time = messageTime(json);
+    final entries = _target(json);
+
+    for (final (i, block) in content.indexed) {
+      if (block is! Map) continue;
+      switch (block['type']) {
+        case 'text':
+          final text = block['text'];
+          if (text is String && text.trim().isNotEmpty) {
+            entries.add(
+              Entry(
+                EntryKind.assistant,
+                text.trim(),
+                id: _id(json, i),
+                time: time,
+              ),
+            );
+          }
+        case 'thinking':
+          final text = block['thinking'];
+          if (text is String && text.trim().isNotEmpty) {
+            entries.add(
+              Entry(
+                EntryKind.thinking,
+                text.trim(),
+                id: _id(json, i),
+                time: time,
+              ),
+            );
+          }
+        case 'tool_use':
+          final name = block['name'];
+          final input = block['input'];
+          final entry = Entry(
+            EntryKind.tool,
+            _toolSummary(input),
+            id: _id(json, i),
+            time: time,
+            toolName: name is String ? name : 'tool',
+            toolInput: _toolInputText(input),
+          );
+          entries.add(entry);
+          final id = block['id'];
+          if (id is String) _tools[id] = entry;
+      }
+    }
+  }
+
+  /// Adds a message of the user's side: what was typed, the output of
+  /// commands, and the results of tool calls, which go to their calls.
+  void addUser(Map<String, dynamic> json) {
+    final message = json['message'];
+    final content = message is Map ? message['content'] : null;
+    final time = messageTime(json);
+    final compacted = json['isCompactSummary'] == true;
+
+    // Each text with the position of its block.
+    final texts = <(int, String)>[];
+    final images = <EntryImage>[];
+    if (content is String) {
+      texts.add((0, content));
+    } else if (content is List) {
+      for (final (i, block) in content.indexed) {
+        if (block is! Map) continue;
+        switch (block['type']) {
+          case 'text':
+            final text = block['text'];
+            if (text is String) texts.add((i, text));
+          case 'image':
+            final image = _decodeImage(block);
+            if (image != null) images.add(image);
+          case 'tool_result':
+            final tool = _tools[block['tool_use_id']];
+            if (tool != null) {
+              tool.toolResult = _toolResultText(block['content']);
+              tool.toolError = block['is_error'] == true;
+              tool.toolDenied = _denied(json, block['tool_use_id']);
+            }
+        }
+      }
+    }
+
+    // What a subagent is told is the prompt of the call that started it,
+    // which the call shows already.
+    if (json['parent_tool_use_id'] is String) return;
+
+    if (compacted) {
+      entries.add(
+        Entry(
+          EntryKind.note,
+          [for (final (_, text) in texts) text].join('\n\n').trim(),
+          id: _id(json, 0),
+          time: time,
+        ),
+      );
+      return;
+    }
+
+    var addedImages = false;
+    for (final (i, raw) in texts) {
+      final shown = _classifyUserText(raw);
+      if (shown == null) continue;
+      final (kind, text) = shown;
+      entries.add(
+        Entry(
+          kind,
+          text,
+          id: _id(json, i),
+          time: time,
+          // A typed prompt has the images that came with it.
+          images: kind == EntryKind.user && !addedImages ? images : const [],
+        ),
+      );
+      addedImages = true;
+    }
+    if (!addedImages && images.isNotEmpty) {
+      entries.add(
+        Entry(EntryKind.user, '', id: _id(json, 0), time: time, images: images),
+      );
+    }
+  }
+}
+
+String? _tag(String text, String tag) {
+  final match = RegExp('<$tag>(.*?)</$tag>', dotAll: true).firstMatch(text);
+  return match?.group(1)?.trim();
+}
+
+final _ansi = RegExp(r'\x1B\[[0-9;?]*[A-Za-z]');
+final _reminder = RegExp(
+  r'<system-reminder>.*?</system-reminder>',
+  dotAll: true,
+);
+
+/// Whether the message [json] says that the tool call with id [call], whose
+/// result it holds, was not allowed. A transcript says so of the one result
+/// in a line, and the Agent SDK of each result by the id of its call.
+bool _denied(Map<String, dynamic> json, Object? call) {
+  bool rejects(Object? decision) =>
+      decision is Map &&
+      const ['reject', 'deny'].contains(decision['decision']);
+  if (rejects(json['permissionDecision'])) return true;
+  final meta = json['tool_result_meta'];
+  if (meta is! List) return false;
+  return meta.whereType<Map>().any(
+    (result) => result['id'] == call && rejects(result['permission_decision']),
+  );
+}
+
+/// Turns the raw text of a user turn into the kind and text of what the
+/// person actually saw or typed: slash commands, shell escapes and their
+/// output are stored wrapped in tags. Null for a turn that is bookkeeping
+/// and never appeared on screen.
+(EntryKind, String)? _classifyUserText(String raw) {
+  final text = raw.replaceAll(_reminder, '').trim();
+  if (text.isEmpty || text.startsWith('<local-command-caveat>')) return null;
+
+  final command = _tag(text, 'command-name');
+  if (command != null) {
+    final args = _tag(text, 'command-args') ?? '';
+    return (EntryKind.user, '$command $args'.trim());
+  }
+
+  final bashInput = _tag(text, 'bash-input');
+  if (bashInput != null) return (EntryKind.user, '! $bashInput');
+
+  if (text.startsWith('<local-command-stdout>') ||
+      text.startsWith('<local-command-stderr>') ||
+      text.startsWith('<bash-stdout>') ||
+      text.startsWith('<bash-stderr>')) {
+    final output = text
+        .replaceAll(RegExp(r'</?(local-command|bash)-std(out|err)>'), '')
+        .replaceAll(_ansi, '')
+        .trim();
+    return output.isEmpty ? null : (EntryKind.output, output);
+  }
+
+  if (text.startsWith('<task-notification>')) {
+    return (
+      EntryKind.note,
+      _tag(text, 'summary') ?? 'Background task finished',
+    );
+  }
+
+  return (EntryKind.user, text);
+}
+
+EntryImage? _decodeImage(Map block) {
+  final source = block['source'];
+  if (source is! Map || source['type'] != 'base64') return null;
+  final data = source['data'];
+  if (data is! String) return null;
+  final Uint8List bytes;
+  try {
+    bytes = base64Decode(data);
+  } on FormatException {
+    return null;
+  }
+  final size = _imageSize(bytes);
+  return EntryImage(bytes, size?.$1, size?.$2);
+}
+
+/// Reads the pixel size from a PNG, GIF or JPEG header.
+(int, int)? _imageSize(Uint8List b) {
+  final data = ByteData.sublistView(b);
+  // PNG: signature, then the IHDR chunk holding width and height.
+  if (b.length >= 24 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E) {
+    return (data.getUint32(16), data.getUint32(20));
+  }
+  // GIF: "GIF", version, then little-endian width and height.
+  if (b.length >= 10 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) {
+    return (data.getUint16(6, Endian.little), data.getUint16(8, Endian.little));
+  }
+  // JPEG: walk the segments to the start-of-frame one.
+  if (b.length >= 4 && b[0] == 0xFF && b[1] == 0xD8) {
+    var i = 2;
+    while (i + 9 < b.length && b[i] == 0xFF) {
+      final marker = b[i + 1];
+      final isFrame =
+          marker >= 0xC0 &&
+          marker <= 0xCF &&
+          marker != 0xC4 &&
+          marker != 0xC8 &&
+          marker != 0xCC;
+      if (isFrame) return (data.getUint16(i + 7), data.getUint16(i + 5));
+      i += 2 + data.getUint16(i + 2);
+    }
+  }
+  return null;
+}
+
+String _toolSummary(Object? input) {
+  if (input is! Map) return '';
+  for (final key in const [
+    'command',
+    'file_path',
+    'pattern',
+    'description',
+    'query',
+    'url',
+    'skill',
+    'prompt',
+  ]) {
+    final value = input[key];
+    if (value is String && value.isNotEmpty) {
+      return value.replaceAll(RegExp(r'\s+'), ' ');
+    }
+  }
+  return input.values.whereType<String>().firstOrNull ?? '';
+}
+
+String _toolInputText(Object? input) {
+  if (input is Map && input.length == 1 && input.values.first is String) {
+    return input.values.first as String;
+  }
+  return const JsonEncoder.withIndent('  ').convert(input);
+}
+
+String _toolResultText(Object? content) {
+  String text;
+  if (content is String) {
+    text = content;
+  } else if (content is List) {
+    text = content
+        .whereType<Map>()
+        .map(
+          (b) => switch (b['type']) {
+            'text' => b['text'] as String? ?? '',
+            'image' => '[image]',
+            _ => '',
+          },
+        )
+        .join('\n');
+  } else {
+    text = '';
+  }
+  text = text.replaceAll(_ansi, '').trimRight();
+  if (text.length > _maxResultChars) {
+    final dropped = text.length - _maxResultChars;
+    text =
+        '${text.substring(0, _maxResultChars)}\n… ($dropped more characters)';
+  }
+  return text;
+}

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tncode/paths.dart';
+import 'package:tncode/conversation.dart';
 import 'package:tncode/sessions.dart';
 
 var _second = 0;
@@ -182,13 +183,13 @@ void main() {
 
       expect(exchanges, hasLength(2));
       expect(exchanges[0].prompt.text, 'One');
-      expect(exchanges[0].index, 0);
+      expect(exchanges[0].prompt.id, '#0');
       expect(
         [for (final e in exchanges[0].replies) (e.kind, e.text)],
         [(EntryKind.thinking, 'Hmm.'), (EntryKind.assistant, 'First reply')],
       );
       expect(exchanges[1].prompt.text, 'Two');
-      expect(exchanges[1].index, 3);
+      expect(exchanges[1].prompt.id, '#3');
       expect(exchanges[1].replies.single.text, 'Second reply');
     });
 

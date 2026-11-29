@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'annotation_highlights.dart';
 import 'annotations.dart';
 import 'markdown.dart';
+import 'conversation.dart';
 import 'sessions.dart';
 import 'theme.dart';
 
@@ -133,19 +134,57 @@ class EntryView extends StatelessWidget {
             style: TextStyle(color: colors.onSurfaceVariant),
           ),
         );
+      case EntryKind.problem:
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.error_outline, size: 16, color: colors.error),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  entry.text,
+                  style: TextStyle(fontSize: 13, color: colors.error),
+                ),
+              ),
+            ],
+          ),
+        );
       case EntryKind.tool:
         final result = entry.toolResult;
+        final children = entry.children;
         return _Collapsible(
-          icon: entry.toolError ? Icons.error_outline : Icons.build_outlined,
+          icon: entry.toolDenied
+              ? Icons.block
+              : entry.toolError
+              ? Icons.error_outline
+              : Icons.build_outlined,
           iconColor: entry.toolError ? colors.error : null,
           label: entry.toolName ?? 'Tool',
           summary: entry.text,
           open: open,
           onTap: onToggle,
+          // A call that was not allowed says so without being opened. While
+          // a subagent is at work, what it did last shows that it is.
+          footer: entry.toolDenied
+              ? Text(
+                  'Not allowed: ${result ?? ''}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: colors.error),
+                )
+              : children.isEmpty || result != null
+              ? null
+              : _SubagentEntries([children.last]),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _CodeBox(entry.toolInput ?? ''),
+              if (children.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                _SubagentEntries(children),
+              ],
               if (result != null && result.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 _CodeBox(result, error: entry.toolError),
@@ -154,6 +193,64 @@ class EntryView extends StatelessWidget {
           ),
         );
     }
+  }
+}
+
+/// What a subagent has said and done, under the call that started it: a
+/// line for each of its tool calls, and its messages in full.
+class _SubagentEntries extends StatelessWidget {
+  const _SubagentEntries(this.entries);
+
+  final List<Entry> entries;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final dim = TextStyle(fontSize: 13, color: colors.onSurfaceVariant);
+    return Container(
+      padding: const EdgeInsets.only(left: 10),
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: colors.outlineVariant, width: 2),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final entry in entries)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: switch (entry.kind) {
+                EntryKind.tool => Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: entry.toolName ?? 'Tool',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: entry.toolError ? colors.error : null,
+                        ),
+                      ),
+                      TextSpan(
+                        text: '  ${entry.text}',
+                        style: monoStyle.copyWith(fontSize: 12),
+                      ),
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: dim,
+                ),
+                EntryKind.thinking => Text(
+                  entry.text,
+                  style: dim.copyWith(fontStyle: FontStyle.italic),
+                ),
+                _ => Text(entry.text, style: dim),
+              },
+            ),
+        ],
+      ),
+    );
   }
 }
 
@@ -409,6 +506,7 @@ class _Collapsible extends StatelessWidget {
     required this.onTap,
     required this.child,
     this.iconColor,
+    this.footer,
   });
 
   final IconData icon;
@@ -418,6 +516,9 @@ class _Collapsible extends StatelessWidget {
   final bool open;
   final VoidCallback? onTap;
   final Widget child;
+
+  /// Shown under the header while [child] is not.
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) {
@@ -478,10 +579,10 @@ class _Collapsible extends StatelessWidget {
             ),
           ),
         ),
-        if (open)
+        if (open || footer != null)
           Padding(
             padding: const EdgeInsets.only(left: 28, top: 4, bottom: 8),
-            child: child,
+            child: open ? child : footer,
           ),
       ],
     );
