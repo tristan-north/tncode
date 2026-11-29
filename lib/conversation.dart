@@ -144,18 +144,15 @@ class ConversationBuilder {
             );
           }
         case 'tool_use':
-          final name = block['name'];
-          final input = block['input'];
-          final entry = Entry(
-            EntryKind.tool,
-            _toolSummary(input),
-            id: _id(json, i),
+          final id = block['id'];
+          final position = _id(json, i);
+          final entry = toolCall(
+            id: id is String ? id : position,
+            name: block['name'],
+            input: block['input'],
             time: time,
-            toolName: name is String ? name : 'tool',
-            toolInput: _toolInputText(input),
           );
           entries.add(entry);
-          final id = block['id'];
           if (id is String) _tools[id] = entry;
       }
     }
@@ -344,31 +341,77 @@ EntryImage? _decodeImage(Map block) {
   return null;
 }
 
-String _toolSummary(Object? input) {
+/// The entry of a call of the tool called [name] with [input].
+///
+/// A call is named by its own id, when it has one, and not by that of its
+/// message: the id is known as soon as Claude starts to write the call, so
+/// the call that is shown while it is written is the call it becomes.
+/// [whole] is false for such a call, of whose input only a part has come.
+Entry toolCall({
+  required String id,
+  required Object? name,
+  required Object? input,
+  DateTime? time,
+  bool whole = true,
+}) => Entry(
+  EntryKind.tool,
+  _toolSummary(input, whole: whole),
+  id: id,
+  time: time,
+  toolName: name is String ? name : 'tool',
+  toolInput: _toolInputText(input),
+);
+
+/// One line that says what a call is for: Claude's own words for it, which
+/// the calls of some tools have, such as those that run a command or start
+/// a subagent, or else what it is a call on.
+///
+/// A command or a prompt is long, and is written before the words that say
+/// what it is for. So a call that is not [whole] yet is not summed up by
+/// either: it has no line until those words come.
+String _toolSummary(Object? input, {bool whole = true}) {
   if (input is! Map) return '';
-  for (final key in const [
-    'command',
+  for (final key in [
+    'description',
+    if (whole) 'command',
     'file_path',
     'pattern',
-    'description',
     'query',
     'url',
     'skill',
-    'prompt',
+    if (whole) 'prompt',
   ]) {
     final value = input[key];
     if (value is String && value.isNotEmpty) {
       return value.replaceAll(RegExp(r'\s+'), ' ');
     }
   }
-  return input.values.whereType<String>().firstOrNull ?? '';
+  return whole ? input.values.whereType<String>().firstOrNull ?? '' : '';
 }
 
+/// What a call shows of its input when it is opened: the command or the
+/// prompt as it is, for a call that has one, followed by whatever else was
+/// given. The description is left out, being what [_toolSummary] shows.
 String _toolInputText(Object? input) {
-  if (input is Map && input.length == 1 && input.values.first is String) {
-    return input.values.first as String;
+  const encoder = JsonEncoder.withIndent('  ');
+  if (input is! Map) return encoder.convert(input);
+  final main = const [
+    'command',
+    'prompt',
+  ].where((key) => input[key] is String).firstOrNull;
+  final rest = {
+    for (final MapEntry(:key, :value) in input.entries)
+      if (key != main && (main == null || key != 'description')) key: value,
+  };
+  if (main == null) {
+    return rest.length == 1 && rest.values.first is String
+        ? rest.values.first as String
+        : encoder.convert(rest);
   }
-  return const JsonEncoder.withIndent('  ').convert(input);
+  return [
+    input[main] as String,
+    if (rest.isNotEmpty) encoder.convert(rest),
+  ].join('\n\n');
 }
 
 String _toolResultText(Object? content) {

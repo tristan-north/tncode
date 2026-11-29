@@ -153,7 +153,7 @@ class _ComposerState extends State<Composer> {
                       _buildField(suggestion, empty),
                     if (turn != null)
                       // Its state is of this turn and no other.
-                      _StartupTime(key: ObjectKey(turn), turn: turn),
+                      _TurnTimes(key: ObjectKey(turn), turn: turn),
                   ],
                 ),
               ),
@@ -207,34 +207,34 @@ class _ComposerState extends State<Composer> {
   }
 }
 
-/// How long Claude Code took to start for the prompt that was sent last,
-/// counted up while it is starting. It is started anew for every prompt,
-/// which is quick for most sessions and may not be for all, so the time is
-/// there to be seen.
-class _StartupTime extends StatefulWidget {
-  const _StartupTime({super.key, required this.turn});
+/// What is being waited for, for the prompt that was sent last, and for how
+/// long: Claude Code to start, which it does anew for every prompt, and then
+/// Claude to begin each of its answers. Either is quick most of the time, so
+/// the times are there to be seen when it is not. How long the start took
+/// stays when it is over.
+class _TurnTimes extends StatefulWidget {
+  const _TurnTimes({super.key, required this.turn});
 
   final LiveTurn turn;
 
   @override
-  State<_StartupTime> createState() => _StartupTimeState();
+  State<_TurnTimes> createState() => _TurnTimesState();
 }
 
-class _StartupTimeState extends State<_StartupTime> {
-  /// From this long on, the time is drawn to be noticed.
-  static const _slow = Duration(seconds: 3);
+class _TurnTimesState extends State<_TurnTimes> {
+  /// From this long on, a time is drawn to be noticed.
+  static const _slowStart = Duration(seconds: 3);
+  static const _slowAnswer = Duration(seconds: 10);
 
-  /// Draws the time again while it is counted up.
+  /// Draws the times again while they are counted up.
   Timer? _tick;
-
-  bool get _starting => widget.turn.startup == null && widget.turn.running;
 
   @override
   void initState() {
     super.initState();
-    if (!_starting) return;
+    if (!widget.turn.running) return;
     _tick = Timer.periodic(const Duration(milliseconds: 100), (timer) {
-      if (!_starting) timer.cancel();
+      if (!widget.turn.running) timer.cancel();
       setState(() {});
     });
   }
@@ -245,25 +245,39 @@ class _StartupTimeState extends State<_StartupTime> {
     super.dispose();
   }
 
+  static String _seconds(Duration time) =>
+      '${(time.inMilliseconds / 1000).toStringAsFixed(1)} s';
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final turn = widget.turn;
     final startup = turn.startup;
+    final waiting = turn.waiting;
     // A prompt that never reached Claude Code says why in the conversation.
     if (startup == null && !turn.running) return const SizedBox.shrink();
-    final time = startup ?? turn.age;
-    final seconds = (time.inMilliseconds / 1000).toStringAsFixed(1);
+    final start = startup ?? turn.age;
+    TextStyle noticed(bool slow) =>
+        TextStyle(color: slow ? colors.tertiary : colors.onSurfaceVariant);
     return Padding(
       padding: const EdgeInsets.only(top: 5, left: 2),
-      child: Text(
-        startup == null
-            ? 'Starting Claude Code… $seconds s'
-            : 'Claude Code started in $seconds s',
-        style: monoStyle.copyWith(
-          fontSize: 11,
-          color: time >= _slow ? colors.tertiary : colors.onSurfaceVariant,
+      child: Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(
+              text: startup == null
+                  ? 'Starting Claude Code… ${_seconds(start)}'
+                  : 'Claude Code started in ${_seconds(start)}',
+              style: noticed(start >= _slowStart),
+            ),
+            if (waiting != null)
+              TextSpan(
+                text: '  ·  Waiting for Claude… ${_seconds(waiting)}',
+                style: noticed(waiting >= _slowAnswer),
+              ),
+          ],
         ),
+        style: monoStyle.copyWith(fontSize: 11),
       ),
     );
   }

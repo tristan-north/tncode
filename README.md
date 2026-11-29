@@ -35,13 +35,18 @@ in the `auto` permission mode, in the directory of its session.
 
 - When Claude asks something with its AskUserQuestion tool, the questions
   take the place of the box until they are answered or dismissed.
+- A tool call is shown from when Claude starts to write it, as the name of
+  its tool, and then says what it is for when Claude has written that. The
+  command of a Bash call, or the prompt of a subagent, is shown when the
+  call is opened.
 - What a subagent does is shown under the tool call that started it.
 - After a reply, the empty box shows what Claude expects to be said next. Tab
   or the right arrow puts that in the box.
 - A new Claude Code is started for every prompt, and is given the prompt
   when its MCP servers have connected, so that Claude has their tools from
   the start. Under the box is how long that took for the last prompt, from
-  sending until Claude Code had it.
+  sending until Claude Code had it, and beside it, while Claude has been
+  asked for an answer and none of it has come, how long that has been.
 - A tool that auto mode will not decide on, and so asks permission for, is
   not allowed: there is nothing to ask with yet. A call that was not
   allowed, here or anywhere else, says so under its name.

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'conversation.dart';
@@ -45,12 +46,30 @@ class LiveTurn {
   Duration? get startup => _startup;
   Duration? _startup;
 
+  /// How long Claude has been asked for more without any of it having come.
+  /// Null when nothing is waited for: before Claude is first asked, while
+  /// it writes, while a tool runs, and when the turn is over.
+  Duration? get waiting {
+    final asked = _asked;
+    return asked == null ? null : _clock.elapsed - asked;
+  }
+
+  /// When Claude was asked, by [_clock], if nothing has come of it yet.
+  Duration? _asked;
+
   late final _conversation = ConversationBuilder(scope: id);
 
-  /// The text or thinking that is being written, of which only a part has
-  /// come.
+  /// The kind of the block that is being written, of which only a part has
+  /// come: text, thinking, or a tool call. Null when none is.
   EntryKind? _partialKind;
+
+  /// What has come of that block: its text, or for a tool call the JSON of
+  /// its input.
   final _partial = StringBuffer();
+
+  /// The id and the tool of the call that is being written.
+  String? _callId;
+  Object? _callTool;
 
   /// Why the turn ended, when it did not end well.
   String? _failure;
@@ -91,7 +110,10 @@ class LiveTurn {
   bool add(Map<String, dynamic> message) {
     switch (message['type']) {
       case 'stream_event':
-        if (!_addStreamEvent(message['event'])) return false;
+        // Any of these is Claude's answer coming.
+        final waited = _asked != null;
+        _asked = null;
+        if (!_addStreamEvent(message['event']) && !waited) return false;
       case 'assistant':
         _conversation.addAssistant(message);
         // The parts of a block are followed by the block as a whole, in a
@@ -101,12 +123,20 @@ class LiveTurn {
       case 'user':
         _conversation.addUser(message);
       case 'system':
-        // The first thing that Claude Code says of a prompt.
-        if (message['subtype'] != 'init' || _startup != null) return false;
-        _startup = _clock.elapsed;
+        switch (message['subtype']) {
+          case 'init' when _startup == null:
+            // The first thing that Claude Code says of a prompt.
+            _startup = _clock.elapsed;
+          case 'status' when message['status'] == 'requesting':
+            // Claude Code says so each time it asks Claude for more.
+            _asked = _clock.elapsed;
+          default:
+            return false;
+        }
         return true;
       case 'result':
         _running = false;
+        _asked = null;
         _endPartial();
         // An error of the API ends a turn with success, and is the text of
         // Claude's last message.
@@ -129,6 +159,7 @@ class LiveTurn {
   void end([String? failure]) {
     if (!_running) return;
     _running = false;
+    _asked = null;
     _failure = failure ?? 'Claude stopped without finishing its reply';
     _endPartial();
     _update();
@@ -140,11 +171,22 @@ class LiveTurn {
       case 'content_block_start':
         final block = event['content_block'];
         _endPartial();
-        _partialKind = switch (block is Map ? block['type'] : null) {
-          'text' => EntryKind.assistant,
-          'thinking' => EntryKind.thinking,
-          _ => null,
-        };
+        if (block is! Map) return false;
+        switch (block['type']) {
+          case 'text':
+            _partialKind = EntryKind.assistant;
+          case 'thinking':
+            _partialKind = EntryKind.thinking;
+          case 'tool_use':
+            // A call is shown from when Claude starts to write it, as the
+            // name of its tool alone at first.
+            final id = block['id'];
+            if (id is! String) return false;
+            _partialKind = EntryKind.tool;
+            _callId = id;
+            _callTool = block['name'];
+            return true;
+        }
         return false;
       case 'content_block_delta':
         final delta = event['delta'];
@@ -152,6 +194,7 @@ class LiveTurn {
         final text = switch (delta['type']) {
           'text_delta' => delta['text'],
           'thinking_delta' => delta['thinking'],
+          'input_json_delta' => delta['partial_json'],
           _ => null,
         };
         if (text is! String || text.isEmpty) return false;
@@ -166,6 +209,7 @@ class LiveTurn {
   void _endPartial() {
     _partialKind = null;
     _partial.clear();
+    _callId = _callTool = null;
   }
 
   void _update() {
@@ -176,7 +220,15 @@ class LiveTurn {
     // The whole block that takes the place of its parts is another entry.
     _replies = [
       ..._conversation.entries,
-      if (kind != null && partial.isNotEmpty)
+      if (kind == EntryKind.tool)
+        toolCall(
+          id: _callId!,
+          name: _callTool,
+          input: _partialInput(partial),
+          time: DateTime.now(),
+          whole: false,
+        )
+      else if (kind != null && partial.isNotEmpty)
         Entry(kind, partial, id: '$id/partial', time: DateTime.now()),
       if (failure != null)
         Entry(
@@ -187,6 +239,64 @@ class LiveTurn {
         ),
     ];
   }
+}
+
+/// What can be told of the input of a tool call from the start of its JSON:
+/// the whole input once it has all come, and until then those of its fields
+/// that are text, the last of which may still be being written.
+Map<String, Object?> _partialInput(String json) {
+  try {
+    final whole = jsonDecode(json);
+    if (whole is Map<String, Object?>) return whole;
+  } on FormatException {
+    // Not all of it has come.
+  }
+  final fields = <String, Object?>{};
+  String? key;
+  var depth = 0;
+  for (var i = 0; i < json.length; i++) {
+    switch (json[i]) {
+      case '{' || '[':
+        depth++;
+      case '}' || ']':
+        depth--;
+      case ',':
+        if (depth == 1) key = null;
+      case '"':
+        // A string runs to the next quote that no backslash stands before.
+        var end = i + 1;
+        while (end < json.length && json[end] != '"') {
+          end += json[end] == r'\' ? 2 : 1;
+        }
+        final text = _unescaped(json.substring(i + 1, min(end, json.length)));
+        // Of the strings in the input itself, and not deeper, a key and its
+        // value come by turns.
+        if (depth == 1) {
+          if (key == null) {
+            key = text;
+          } else {
+            fields[key] = text;
+            key = null;
+          }
+        }
+        i = end;
+    }
+  }
+  return fields;
+}
+
+/// The text that [escaped] stands for as the inside of a JSON string, which
+/// may break off in the middle of an escape.
+String _unescaped(String escaped) {
+  for (var cut = 0; cut <= 6 && cut <= escaped.length; cut++) {
+    try {
+      final end = escaped.length - cut;
+      return jsonDecode('"${escaped.substring(0, end)}"') as String;
+    } on FormatException {
+      // Try without the last character.
+    }
+  }
+  return escaped;
 }
 
 final _random = Random.secure();

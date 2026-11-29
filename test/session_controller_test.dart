@@ -240,7 +240,7 @@ void main() {
     // The entries are new ones, and the tool call is still open.
     final again = controller.rows.whereType<Entry>().elementAt(1);
     expect(again, isNot(same(tool)));
-    expect(controller.nameOf(again), (file.path, '#1'));
+    expect(controller.nameOf(again), (file.path, 'ls one'));
     expect(controller.isOpen(again), isTrue);
   });
 
@@ -300,7 +300,7 @@ void main() {
     final tool = controller.rows.last as Entry;
     controller.toggle(tool);
     final name = controller.nameOf(tool);
-    expect(name, (controller.session, 'call/0'));
+    expect(name, (controller.session, 'ls two'));
 
     // The transcript gets the prompt and the call while Claude is at work.
     write('a', [

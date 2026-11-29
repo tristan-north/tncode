@@ -239,8 +239,9 @@ void main() {
       final [bash, read, yes] = exchanges.single.replies;
       expect(bash.kind, EntryKind.tool);
       expect(bash.toolName, 'Bash');
-      expect(bash.text, 'ls -l');
-      expect(bash.toolInput, contains('"description": "List"'));
+      // What the call is for, and the command for when it is opened.
+      expect(bash.text, 'List');
+      expect(bash.toolInput, 'ls\n  -l');
       expect(bash.toolResult, 'file');
       expect(bash.toolError, isFalse);
 

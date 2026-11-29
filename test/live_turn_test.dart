@@ -102,6 +102,40 @@ void main() {
     expect(turn.startup, startup);
   });
 
+  test('tells how long Claude has been waited for', () async {
+    const asked = {
+      'type': 'system',
+      'subtype': 'status',
+      'status': 'requesting',
+    };
+    expect(turn.waiting, isNull);
+    expect(turn.add(asked), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(
+      turn.waiting,
+      greaterThanOrEqualTo(const Duration(milliseconds: 20)),
+    );
+    // Another status is not Claude being asked.
+    expect(turn.add({'type': 'system', 'subtype': 'status'}), isFalse);
+    expect(turn.waiting, isNotNull);
+
+    // The wait is over when the answer starts to come, whatever it is.
+    expect(turn.add(_event({'type': 'message_start'})), isTrue);
+    expect(turn.waiting, isNull);
+    expect(turn.add(_event({'type': 'message_start'})), isFalse);
+
+    // Claude is asked again after a tool has run, and a turn that ends is
+    // not waiting.
+    turn.add(asked);
+    expect(turn.waiting, isNotNull);
+    turn.add({'type': 'result', 'subtype': 'success'});
+    expect(turn.waiting, isNull);
+    final other = LiveTurn(_session, 'Hello')
+      ..add(asked)
+      ..end('The sidecar stopped');
+    expect(other.waiting, isNull);
+  });
+
   test('the whole block takes the place of its parts', () {
     expect(turn.add(_start('text')), isFalse);
     expect(turn.add(_delta('Run')), isTrue);
@@ -150,18 +184,84 @@ void main() {
     ]);
   });
 
-  test('the parts of a tool call are not shown', () {
-    turn.add(_start('tool_use'));
-    expect(
-      turn.add(
-        _event({
-          'type': 'content_block_delta',
-          'delta': {'type': 'input_json_delta', 'partial_json': '{"comm'},
-        }),
-      ),
-      isFalse,
-    );
-    expect(replies(), isEmpty);
+  group('a tool call', () {
+    Map<String, dynamic> call(String id, String name) => _event({
+      'type': 'content_block_start',
+      'index': 1,
+      'content_block': {'type': 'tool_use', 'id': id, 'name': name},
+    });
+
+    Map<String, dynamic> json(String part) => _event({
+      'type': 'content_block_delta',
+      'index': 1,
+      'delta': {'type': 'input_json_delta', 'partial_json': part},
+    });
+
+    test('is shown from when Claude starts to write it', () {
+      expect(turn.add(call('t1', 'Bash')), isTrue);
+      var shown = turn.replies.single;
+      expect(
+        (shown.kind, shown.toolName, shown.text),
+        (EntryKind.tool, 'Bash', ''),
+      );
+      expect(shown.id, 't1');
+
+      // The command comes first, and is for when the call is opened.
+      expect(turn.add(json('')), isFalse);
+      turn
+        ..add(json('{"command": "git log \\"a'))
+        ..add(json(', b\\" | head", "timeout": 5000, "descr'));
+      shown = turn.replies.single;
+      expect(shown.text, '');
+      expect(shown.toolInput, 'git log "a, b" | head');
+
+      // Then what it is for, as it is written.
+      turn.add(json('iption": "Show the l'));
+      expect(turn.replies.single.text, 'Show the l');
+      turn.add(json('atest \\u00e'));
+      expect(turn.replies.single.text, 'Show the latest ');
+      turn.add(json('9 commits"}'));
+      shown = turn.replies.single;
+      expect(shown.text, 'Show the latest é commits');
+      expect(
+        shown.toolInput,
+        'git log "a, b" | head\n\n{\n  "timeout": 5000\n}',
+      );
+    });
+
+    test('becomes the whole call, under the same name', () {
+      turn
+        ..add(call('t1', 'Bash'))
+        ..add(json('{"command": "ls", "descrip'))
+        ..add(
+          _assistant([
+            {
+              'type': 'tool_use',
+              'id': 't1',
+              'name': 'Bash',
+              'input': {'command': 'ls', 'description': 'List the files'},
+            },
+          ], uuid: 'a'),
+        )
+        ..add(_result('t1', 'a.txt'));
+      final whole = turn.replies.single;
+      expect(whole.id, 't1');
+      expect(whole.text, 'List the files');
+      expect(whole.toolInput, 'ls');
+      expect(whole.toolResult, 'a.txt');
+    });
+
+    test('tells its fields from what is inside them', () {
+      turn
+        ..add(call('t1', 'AskUserQuestion'))
+        ..add(
+          json(
+            '{"questions": [{"question": "Which?", "options": '
+            '[{"label": "A", "description": "Not the call\'s own"}]}], "no',
+          ),
+        );
+      expect(turn.replies.single.text, '');
+    });
   });
 
   test('a result goes to its tool call', () {
@@ -332,7 +432,7 @@ void main() {
       final replies = merged.last.replies;
       expect([for (final e in replies) e.id].sublist(0, 3), [
         'a/0',
-        'b/0',
+        't1',
         'd/0',
       ]);
       expect(merged.last.prompt, same(held.prompt));
