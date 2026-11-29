@@ -49,7 +49,6 @@ class _HomePageState extends State<HomePage> {
     _controller = SessionController(
       onlySession: options.session,
       startProject: options.project,
-      showTools: options.showTools,
       onLoaded: _loaded,
       onProblem: options.fail,
     )..addListener(_changed);
@@ -237,16 +236,6 @@ class _HomePageState extends State<HomePage> {
                 style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
               ),
             ],
-          ),
-          const SizedBox(width: 18),
-          _ToggleButton(
-            label: 'Show tool calls',
-            icon: Icons.build_outlined,
-            tooltip: _controller.showTools
-                ? 'Tool calls are shown. Click to hide them.'
-                : 'Tool calls are hidden. Click to show them.',
-            active: _controller.showTools,
-            onPressed: () => _controller.showTools = !_controller.showTools,
           ),
           const Spacer(),
           ListenableBuilder(
@@ -441,48 +430,6 @@ class _Message extends StatelessWidget {
           style: TextStyle(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ToggleButton extends StatelessWidget {
-  const _ToggleButton({
-    required this.label,
-    required this.icon,
-    required this.tooltip,
-    required this.active,
-    required this.onPressed,
-  });
-
-  final String label;
-  final IconData icon;
-  final String tooltip;
-  final bool active;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Tooltip(
-      message: tooltip,
-      child: OutlinedButton.icon(
-        onPressed: onPressed,
-        icon: Icon(icon, size: 16),
-        label: Text(label),
-        style: OutlinedButton.styleFrom(
-          foregroundColor: active
-              ? colors.onSecondaryContainer
-              : colors.onSurface,
-          iconColor: colors.primary,
-          backgroundColor: active ? colors.secondaryContainer : null,
-          side: BorderSide(
-            color: active ? colors.primary : colors.outlineVariant,
-          ),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          visualDensity: VisualDensity.compact,
         ),
       ),
     );

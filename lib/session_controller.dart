@@ -32,7 +32,6 @@ class SessionController extends ChangeNotifier {
     String? root,
     this.onlySession,
     this.startProject,
-    this._showTools = false,
     this.onLoaded,
     this.onProblem,
   }) : _store = SessionStore(root: root) {
@@ -94,16 +93,6 @@ class SessionController extends ChangeNotifier {
   String? get project =>
       _store.sessions.where((s) => s.path == _session).firstOrNull?.projectDir;
 
-  /// Whether tool calls are among the [rows].
-  bool get showTools => _showTools;
-  bool _showTools;
-  set showTools(bool value) {
-    if (value == _showTools) return;
-    _showTools = value;
-    _updateRows();
-    notifyListeners();
-  }
-
   /// What the entries shown must contain, in lower case. Empty to show them
   /// all.
   String get query => _query;
@@ -116,8 +105,8 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// What the list shows: each [Exchange] that has entries passing
-  /// [showTools] and [query], as its heading, followed by those entries.
+  /// What the list shows: each [Exchange] that has entries passing [query],
+  /// as its heading, followed by those entries.
   List<Object> get rows => _rows;
   List<Object> _rows = const [];
 
@@ -284,9 +273,7 @@ class SessionController extends ChangeNotifier {
       }
       final entries = [
         for (final e in [exchange.prompt, ...exchange.replies])
-          if ((_showTools || e.kind != EntryKind.tool) &&
-              (_query.isEmpty || matches(e)))
-            e,
+          if (_query.isEmpty || matches(e)) e,
       ];
       if (entries.isEmpty) continue;
       rows

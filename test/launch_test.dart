@@ -10,7 +10,6 @@ void main() {
       expect(options.session, isNull);
       expect(options.project, isNull);
       expect(options.notes, isNull);
-      expect(options.showTools, isFalse);
       expect(options.openAtTop, isFalse);
       expect(options.screenshot, isNull);
       expect(options.size, const Size(1540, 880));
@@ -22,7 +21,6 @@ void main() {
         '--session=abc',
         '--project=tncode',
         '--notes=/tmp/notes.json',
-        '--tools',
         '--top',
         '--screenshot=/tmp/out.png',
         '--size=1000x2000',
@@ -31,7 +29,6 @@ void main() {
       expect(options.session, 'abc');
       expect(options.project, 'tncode');
       expect(options.notes, '/tmp/notes.json');
-      expect(options.showTools, isTrue);
       expect(options.openAtTop, isTrue);
       expect(options.screenshot, '/tmp/out.png');
       expect(options.size, const Size(1000, 2000));

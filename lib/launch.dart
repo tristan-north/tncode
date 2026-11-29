@@ -11,7 +11,6 @@ class LaunchOptions {
     this.session,
     this.project,
     this.notes,
-    this.showTools = false,
     this.openAtTop = false,
     this.screenshot,
     this.size = const Size(1540, 880),
@@ -25,7 +24,6 @@ Usage: tncode [options]
   --project=<name>        Open at the latest session of this project (the
                           name of its directory).
   --notes=<file>          Keep the notes in this file, not the usual one.
-  --tools                 Start with tool calls shown.
   --top                   Open at the oldest prompt shown, not the latest.
   --screenshot=<file.png> Write a picture of the app to the file, then exit.
   --size=<W>x<H>          The size of that picture (default 1540x880).
@@ -36,7 +34,7 @@ Usage: tncode [options]
   /// understood.
   factory LaunchOptions.parse(List<String> args) {
     String? session, project, notes, screenshot;
-    var showTools = false, openAtTop = false;
+    var openAtTop = false;
     var size = const Size(1540, 880);
     var wait = Duration.zero;
     for (final arg in args) {
@@ -61,8 +59,6 @@ Usage: tncode [options]
         );
       } else if (name == '--wait' && int.tryParse(value ?? '') != null) {
         wait = Duration(seconds: int.parse(value!));
-      } else if (arg == '--tools') {
-        showTools = true;
       } else if (arg == '--top') {
         openAtTop = true;
       } else {
@@ -73,7 +69,6 @@ Usage: tncode [options]
       session: session,
       project: project,
       notes: notes,
-      showTools: showTools,
       openAtTop: openAtTop,
       screenshot: screenshot,
       size: size,
@@ -90,7 +85,6 @@ Usage: tncode [options]
 
   /// The file the notes are kept in. Null for the usual one.
   final String? notes;
-  final bool showTools;
   final bool openAtTop;
 
   /// Where to write the screenshot. Null for a normal launch.

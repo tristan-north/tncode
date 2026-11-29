@@ -107,7 +107,7 @@ void main() {
     expect(controller.project, '/home/me/dev/other');
     expect(controller.projects, ['/home/me/dev/other', '/home/me/dev/app']);
     expect(controller.rows.first, isA<Exchange>());
-    expect(texts(), ['two', 'Reply to two']);
+    expect(texts(), ['two', 'ls two', 'Reply to two']);
     expect(problems, isEmpty);
   });
 
@@ -116,7 +116,7 @@ void main() {
     write('xyz', _exchange('two'));
     await start(onlySession: 'ab');
     expect([for (final s in controller.sessions) s.id], ['abc']);
-    expect(texts(), ['one', 'Reply to one']);
+    expect(texts(), ['one', 'ls one', 'Reply to one']);
   });
 
   test('says so when no session or project is the one named', () async {
@@ -129,7 +129,7 @@ void main() {
     problems.clear();
     await start(startProject: 'nothing');
     expect(problems, ['no project matches "nothing"']);
-    expect(texts(), ['one', 'Reply to one']);
+    expect(texts(), ['one', 'ls one', 'Reply to one']);
   });
 
   test('opens at the latest session of the project that is named', () async {
@@ -138,7 +138,7 @@ void main() {
     write('c', _exchange('three', cwd: '/home/me/dev/other'));
     await start(startProject: 'app');
     expect(controller.session, endsWith('b.jsonl'));
-    expect(texts(), ['two', 'Reply to two']);
+    expect(texts(), ['two', 'ls two', 'Reply to two']);
   });
 
   test('shows another session or project when it is picked', () async {
@@ -159,13 +159,12 @@ void main() {
     expect(loads, [Loaded.first, Loaded.switched, Loaded.switched]);
   });
 
-  test('shows tool calls when asked, and only what is searched for', () async {
+  test('shows tool calls, and only what is searched for', () async {
     write('a', [..._exchange('one'), ..._exchange('two')]);
     await start();
     var notified = 0;
     controller.addListener(() => notified++);
 
-    controller.showTools = true;
     expect(texts(), [
       'one',
       'ls one',
@@ -187,7 +186,7 @@ void main() {
 
     controller.query = 'nowhere';
     expect(controller.rows, isEmpty);
-    expect(notified, 4);
+    expect(notified, 3);
   });
 
   test('follows the session, and keeps what was opened open', () async {
@@ -196,7 +195,6 @@ void main() {
     // The session on the page is the one written to last.
     file.writeAsStringSync('${_user('two')}\n', mode: FileMode.append);
     await start();
-    controller.showTools = true;
     expect(texts(), ['one', 'ls one', 'Reply to one', 'two']);
 
     final tool = controller.rows.whereType<Entry>().elementAt(1);
