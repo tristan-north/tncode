@@ -10,6 +10,7 @@ import 'paths.dart';
 import 'questions.dart';
 import 'sessions.dart';
 import 'sidecar.dart';
+import 'usage.dart';
 
 /// Sends prompts to Claude, through the sidecar, and holds what comes back
 /// for the one that was sent last in each session. A session takes one
@@ -58,6 +59,41 @@ class Agent extends ChangeNotifier {
   /// What Claude expects to be said next in the session at [path], if it
   /// has said.
   String? suggestionFor(String? path) => _suggestions[path];
+
+  /// How full the context of each session is, as far as it has been asked.
+  final _contexts = <String, ContextUsage>{};
+
+  /// The path of each session whose usage has been asked for and not come
+  /// yet, by the session's id.
+  final _usageAsked = <String, String>{};
+
+  /// How full the context of the session at [path] is, if [loadUsage] has
+  /// had an answer for it.
+  ContextUsage? contextFor(String? path) => _contexts[path];
+
+  /// How much of the plan's limits is used, as of the last answer that
+  /// [loadUsage] had.
+  PlanUsage? get plan => _plan;
+  PlanUsage? _plan;
+
+  /// Asks the sidecar how full the context of [session] is and how much of
+  /// the plan's limits is used. What is known stays until the answer comes.
+  /// The sidecar is not started for it.
+  Future<void> loadUsage(SessionInfo session) async {
+    if (_starting == null || _usageAsked.containsKey(session.id)) return;
+    _usageAsked[session.id] = session.path;
+    await _starting;
+    final sidecar = _sidecar;
+    if (sidecar == null || !Directory(session.projectDir).existsSync()) {
+      _usageAsked.remove(session.id);
+    } else {
+      sidecar.send({
+        'type': 'usage',
+        'cwd': session.projectDir,
+        'session': session.id,
+      });
+    }
+  }
 
   /// The slash commands of each project that has been asked about, by its
   /// directory.
@@ -168,6 +204,7 @@ class Agent extends ChangeNotifier {
     _sidecar = null;
     _starting = null;
     _commandsAsked.clear();
+    _usageAsked.clear();
   }
 
   @override
@@ -234,10 +271,20 @@ class Agent extends ChangeNotifier {
         if (cwd is! String || commands is! List) return;
         _commands[cwd] = SlashCommand.parseAll(commands);
         _notifyNow();
+      case 'usage':
+        final path = _usageAsked.remove(message['session']);
+        final context = ContextUsage.parse(message['context']);
+        final plan = PlanUsage.parse(message['usage']);
+        if (path != null && context != null) _contexts[path] = context;
+        if (plan != null) _plan = plan;
+        _notifyNow();
       case 'done':
         _ended(turn, null);
+        // The prompt and its replies are in the context now.
+        if (turn != null) loadUsage(turn.session);
       case 'error':
         _ended(turn, '${message['message']}');
+        if (turn != null) loadUsage(turn.session);
     }
   }
 
@@ -245,6 +292,7 @@ class Agent extends ChangeNotifier {
     _sidecar = null;
     _starting = null;
     _commandsAsked.clear();
+    _usageAsked.clear();
     // A sidecar that could not start has said why before it stopped.
     _problem ??= 'The sidecar stopped ($reason). Sending starts it again.';
     for (final turn in _turns.values) {

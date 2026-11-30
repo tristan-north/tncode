@@ -22,6 +22,13 @@ const surfaceColors = (
   accent: Color(0xFFB1B9F9),
 );
 
+/// How a menu opens and closes: at once, more or less. A menu of Material
+/// takes a third of a second to open, which is long to wait for a list.
+const menuAnimation = AnimationStyle(
+  duration: Duration(milliseconds: 60),
+  reverseDuration: Duration(milliseconds: 40),
+);
+
 /// Claude's colour. The one made from a blue seed is pink.
 const claudeColor = Color(0xFFD8C58D);
 

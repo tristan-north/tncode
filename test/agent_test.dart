@@ -400,6 +400,66 @@ void main() {
     expect(replies(), ['Boom']);
   });
 
+  group('usage', () {
+    const context = {'percentage': 5, 'model': 'claude-fable-5-2'};
+    const limits = {
+      'rate_limits': {
+        'five_hour': {'utilization': 17},
+      },
+    };
+    const asked = {'type': 'usage', 'cwd': '/tmp', 'session': 'abc'};
+
+    test('is asked of the sidecar, and held', () async {
+      await agent.start();
+      final sidecar = sidecars.single;
+      await agent.loadUsage(_session);
+      // It is asked for once at a time.
+      await agent.loadUsage(_session);
+      expect(sidecar.sent, [
+        {...asked, 'cwd': _session.projectDir},
+      ]);
+      expect(agent.contextFor(_session.path), isNull);
+      expect(agent.plan, isNull);
+
+      sidecar.say({
+        'type': 'usage',
+        'session': 'abc',
+        'context': context,
+        'usage': limits,
+      });
+      expect(agent.contextFor(_session.path)!.percent, 5);
+      expect(agent.contextFor('/sessions/other.jsonl'), isNull);
+      expect(agent.plan!.fiveHours!.percent, 17);
+      expect(changes, 1);
+
+      // What could not be found out leaves what is known.
+      await agent.loadUsage(_session);
+      sidecar.say({
+        'type': 'usage',
+        'session': 'abc',
+        'context': null,
+        'usage': null,
+      });
+      expect(agent.contextFor(_session.path)!.percent, 5);
+      expect(agent.plan!.fiveHours!.percent, 17);
+    });
+
+    test('does not start the sidecar', () async {
+      await agent.loadUsage(_session);
+      expect(sidecars, isEmpty);
+    });
+
+    test('is asked for again when Claude has finished', () async {
+      await agent.send(_session, 'Hello');
+      final sidecar = sidecars.single;
+      sidecar.message(_result);
+      expect(sidecar.sent, hasLength(1));
+      sidecar.about('done');
+      await pumpEventQueue();
+      expect(sidecar.sent.last, {...asked, 'cwd': _session.projectDir});
+    });
+  });
+
   test('stops the sidecar when it is disposed of', () async {
     final agent = Agent(
       start: ({required onMessage, required onExit}) async {

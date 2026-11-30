@@ -32,6 +32,7 @@ class ProjectPicker extends StatelessWidget {
       child: PopupMenuButton<String>(
         tooltip: 'Open another project',
         position: PopupMenuPosition.under,
+        popUpAnimationStyle: menuAnimation,
         color: colors.surfaceBright,
         constraints: const BoxConstraints.tightFor(width: 340),
         onSelected: onSelected,

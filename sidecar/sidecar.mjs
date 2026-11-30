@@ -19,6 +19,10 @@
 //   {type: "commands", cwd}
 //       Ask for the slash commands that Claude Code has in `cwd`. Nothing is
 //       sent to Claude for it.
+//   {type: "usage", cwd, session}
+//       Ask how full the context of the session with id `session` is, and
+//       how much of the plan's limits is used. Nothing is sent to Claude for
+//       it, and nothing is written to the session.
 //
 // To the app:
 //   {type: "ready", claude, claudeVersion, sdkMadeFor}
@@ -34,6 +38,11 @@
 //   {type: "commands", cwd, commands}
 //       The slash commands in `cwd` (the SlashCommands of the SDK,
 //       unchanged), or null when they could not be found out.
+//   {type: "usage", session, context, usage}
+//       `context` is what the SDK's getContextUsage says of the session, and
+//       `usage` what its usage method says, which has the plan's limits as
+//       `rate_limits`. Both are unchanged, and either is null when it could
+//       not be found out.
 //   {type: "done", prompt}         The SDK has no more messages for the prompt.
 //   {type: "error", prompt, message}
 //       The SDK threw, and has no more messages for the prompt.
@@ -223,10 +232,11 @@ async function send({ prompt, text, images = [], cwd, session }) {
 }
 
 /**
- * Finds out the slash commands in `cwd`, from a Claude Code that is started
- * for it and is given no prompt.
+ * Starts a Claude Code with `options` that is given no prompt, and returns
+ * what `ask` returns when it is called with the query. Returns null when
+ * that fails.
  */
-async function commands({ cwd }) {
+async function askClaudeCode(options, ask) {
   let stop;
   const stopped = new Promise((resolve) => (stop = resolve));
   // A prompt that does not come keeps Claude Code waiting for it.
@@ -235,27 +245,69 @@ async function commands({ cwd }) {
   }
 
   let running;
-  let found = null;
   try {
     running = query({
       prompt: noPrompt(),
       options: {
-        cwd,
         pathToClaudeCodeExecutable: claude,
         systemPrompt: { type: 'preset', preset: 'claude_code' },
         stderr: (data) => process.stderr.write(data),
+        ...options,
       },
     });
     queries.add(running);
-    found = await running.supportedCommands();
+    return await ask(running);
   } catch (error) {
-    log('could not ask for the commands:', error?.message ?? error);
+    log('could not ask Claude Code:', error?.message ?? error);
+    return null;
   } finally {
     running?.close();
     queries.delete(running);
     stop();
   }
+}
+
+/** Finds out the slash commands in `cwd`. */
+async function commands({ cwd }) {
+  const found = await askClaudeCode({ cwd }, (running) =>
+    running.supportedCommands(),
+  );
   emit({ type: 'commands', cwd, commands: found });
+}
+
+/**
+ * Finds out how full the context of `session` is and how much of the plan's
+ * limits is used.
+ */
+async function usage({ cwd, session }) {
+  const orNull = (asked) =>
+    asked.catch((error) => {
+      log('could not ask for the usage:', error?.message ?? error);
+      return null;
+    });
+  const found = await askClaudeCode(
+    // A session that is resumed is written to when Claude Code stops, unless
+    // it is told to keep nothing.
+    { cwd, resume: session, persistSession: false },
+    async (running) => ({
+      // The summary is made from what the session holds. The whole of it
+      // would have Claude count the tokens.
+      context: await orNull(running.getContextUsage({ detail: 'summary' })),
+      // The SDK says that this method will change. Without the behaviours,
+      // which are not shown, no transcripts are read for it.
+      usage: await orNull(
+        running.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+          skipBehaviors: true,
+        }),
+      ),
+    }),
+  );
+  emit({
+    type: 'usage',
+    session,
+    context: found?.context ?? null,
+    usage: found?.usage ?? null,
+  });
 }
 
 function reply({ request, result }) {
@@ -281,6 +333,7 @@ lines.on('line', (line) => {
   if (request?.type === 'send') send(request);
   else if (request?.type === 'reply') reply(request);
   else if (request?.type === 'commands') commands(request);
+  else if (request?.type === 'usage') usage(request);
   else log('unknown request:', line);
 });
 lines.on('close', shutDown);

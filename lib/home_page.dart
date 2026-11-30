@@ -18,6 +18,7 @@ import 'session_bar.dart';
 import 'session_controller.dart';
 import 'conversation.dart';
 import 'sessions.dart';
+import 'status_bar.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.options});
@@ -259,6 +260,16 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
               ],
+              Divider(height: 1, color: colors.outlineVariant),
+              Material(
+                color: colors.surfaceContainerLow,
+                child: StatusBar(
+                  projectDir: project,
+                  contextUsage: _agent.contextFor(_controller.session),
+                  plan: _agent.plan,
+                  onRefresh: _controller.refreshUsage,
+                ),
+              ),
             ],
           ),
         ),

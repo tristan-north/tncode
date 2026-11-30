@@ -14,6 +14,8 @@ as the next one of that session.
   to Claude.
 - The sidebar keeps to-do notes for each project, in
   `~/.local/share/tncode/notes.json`.
+- The status bar at the bottom of the window shows the git branch of the
+  project and how much of the context and of the plan is used.
 
 Run it with:
 
@@ -81,6 +83,35 @@ entry is shown once, and keeps its name, and with it its comments and
 whether it is open, when the transcript comes to hold it. The app makes up
 the id of the prompt's own message and gives it to the SDK.
 
+## The status bar
+
+On the left is the branch that is checked out in the directory of the
+project. A click on it opens a menu of the local branches, and picking one
+checks it out, with `git switch`. When git will not, as when files that are
+changed would be written over, what it said is shown over the bar for a
+while. The branch is read again whenever git changes its `HEAD`, so it
+follows a checkout made anywhere else. A commit that is checked out by
+itself is shown by its short id, and a directory that is in no repository
+has no branch.
+
+On the right is how much is used:
+
+- **Context**: how full the context of the session is, as a part of 100.
+- **5h** and **Week**: the limits of the Claude plan on five hours of use
+  and on a week of it, each as a bar that is filled as far as the limit is
+  used.
+- **Weekly** and a model's name, such as **Weekly Fable**: the weekly limit
+  that the plan has on that model, shown when it is the model in use.
+
+Each says more when the pointer is on it: the tokens in use, the model, how
+much of a limit is used as a number, and when the limit starts afresh. They are asked of a Claude Code that is started
+for it, resumes the session, is given no prompt and writes nothing to the
+session: when a session is opened, when Claude has finished a prompt sent
+from here, at most once a minute while the session is written to from
+elsewhere, and on a click. Without a plan, as with an API key, the context
+is shown alone. The limits come from a method of the SDK that it calls
+experimental, so a later SDK may need the sidecar changed.
+
 ## Code
 
 | File | What is in it |
@@ -96,6 +127,9 @@ the id of the prompt's own message and gives it to the SDK.
 | `lib/agent.dart` | Sending a prompt to Claude and holding what comes back |
 | `lib/live_turn.dart` | The prompt that was sent and its replies so far, and putting them among those of the transcript |
 | `lib/composer.dart` | The box that a prompt is typed in |
+| `lib/status_bar.dart` | The bar at the bottom: the branch and how much is used |
+| `lib/git.dart` | The branch that is checked out, and checking out another |
+| `lib/usage.dart` | How much of the context and of the plan is used, as the SDK says it |
 | `lib/commands.dart`, `lib/command_menu.dart` | The slash commands, and the menu that completes one |
 | `lib/questions.dart`, `lib/question_panel.dart` | The questions Claude asks, and answering them |
 | `lib/session_controller.dart` | Which session is open and what of it is shown |

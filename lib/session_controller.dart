@@ -179,6 +179,37 @@ class SessionController extends ChangeNotifier {
     agent!.send(session, text, images: images);
   }
 
+  /// The session that is shown.
+  SessionInfo? get sessionInfo => _shownInfo;
+
+  /// How long a session that is being written to goes before it is asked
+  /// again how full its context is. Claude Code is started for each asking.
+  static const _usageInterval = Duration(minutes: 1);
+  Timer? _usageTimer;
+
+  /// Asks how full the context of [session] is, which is the one shown and
+  /// has changed: at once when [now], and otherwise when it has not been
+  /// asked for a while.
+  void _loadUsage(SessionInfo session, {required bool now}) {
+    if (now) {
+      _usageTimer?.cancel();
+      _usageTimer = null;
+      agent?.loadUsage(session);
+    } else {
+      _usageTimer ??= Timer(_usageInterval, () {
+        _usageTimer = null;
+        refreshUsage();
+      });
+    }
+  }
+
+  /// Asks how full the context of the session that is shown is, and how
+  /// much of the plan's limits is used.
+  void refreshUsage() {
+    final session = _shownInfo;
+    if (session != null && !_disposed) agent?.loadUsage(session);
+  }
+
   void _agentChanged() {
     if (_disposed || _exchanges == null) return;
     _updateRows();
@@ -192,6 +223,7 @@ class SessionController extends ChangeNotifier {
     agent?.removeListener(_agentChanged);
     _watcher.dispose();
     _loadTimer?.cancel();
+    _usageTimer?.cancel();
     super.dispose();
   }
 
@@ -273,6 +305,7 @@ class SessionController extends ChangeNotifier {
       if (!same) _updateRows();
       notifyListeners();
       if (same) return;
+      if (session != null) _loadUsage(session, now: first || switched);
       onLoaded?.call(
         first
             ? Loaded.first

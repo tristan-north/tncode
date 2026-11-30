@@ -36,6 +36,8 @@ Things to know:
 - The app reads the real sessions in `~/.claude/projects`, so `latest` is
   usually the session of the agent taking the screenshot.
 - The sidecar that sends prompts to Claude is not started for a screenshot.
+  So the status bar shows the branch and not how much is used, which comes
+  through the sidecar. `tool/drive` shows both.
 - To show a conversation that no real session has, write a transcript of
   your own to `<dir>/projects/<any name>/<id>.jsonl` and run the script with
   `CLAUDE_CONFIG_DIR=<dir>`. Write each line without spaces after its colons
@@ -102,6 +104,10 @@ How to work:
 
 Things to know:
 
+- To check the branch menu of the status bar, do not switch branches in a
+  repository that is in use. Make a repository in a temporary directory and
+  a transcript whose lines have it as their `cwd`, as described for
+  screenshots, and run with `CLAUDE_CONFIG_DIR`.
 - Each run starts the app afresh, so a script has to do every step from the
   start. Nothing carries over from the last run.
 - The page shows real sessions, which change, among them the session of the
