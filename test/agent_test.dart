@@ -76,20 +76,20 @@ void main() {
   tearDown(() => agent.dispose());
 
   List<String> replies() => [
-    for (final entry in agent.turn!.replies) entry.text,
+    for (final entry in agent.turnFor(_session.path)!.replies) entry.text,
   ];
 
   test('sends a prompt and shows what comes back', () async {
     final sending = agent.send(_session, 'Hello');
     // The prompt is shown at once.
-    expect(agent.turn!.prompt.text, 'Hello');
-    expect(agent.busy, isTrue);
+    expect(agent.turnFor(_session.path)!.prompt.text, 'Hello');
+    expect(agent.busyIn(_session.path), isTrue);
     await sending;
 
     expect(sidecars.single.sent, [
       {
         'type': 'send',
-        'prompt': agent.turn!.id,
+        'prompt': agent.turnFor(_session.path)!.id,
         'text': 'Hello',
         'cwd': _session.projectDir,
         'session': 'abc',
@@ -97,11 +97,11 @@ void main() {
     ]);
     sidecars.single.message(_assistant('Hi'));
     expect(replies(), ['Hi']);
-    expect(agent.busy, isTrue);
+    expect(agent.busyIn(_session.path), isTrue);
 
     sidecars.single.message(_result);
-    expect(agent.busy, isFalse);
-    expect(agent.turn, isNotNull);
+    expect(agent.busyIn(_session.path), isFalse);
+    expect(agent.turnFor(_session.path), isNotNull);
     sidecars.single.about('done');
     expect(replies(), ['Hi']);
   });
@@ -112,18 +112,76 @@ void main() {
     expect(sidecars.single.sent.single['images'], [
       {'mediaType': 'image/png', 'data': 'AQID'},
     ]);
-    expect(agent.turn!.prompt.images.single.bytes, image);
+    expect(agent.turnFor(_session.path)!.prompt.images.single.bytes, image);
 
     sidecars.single.message(_result);
     await agent.send(_session, 'No image');
     expect(sidecars.single.sent.last.containsKey('images'), isFalse);
   });
 
-  test('does not send while Claude is at work', () async {
+  test('sessions are at work at once, each with its own turn', () async {
+    final other = SessionInfo(
+      id: 'def',
+      path: '/sessions/def.jsonl',
+      title: 'Another session',
+      projectDir: Directory.systemTemp.path,
+      lastActivity: DateTime(2026),
+    );
+    final sidecar = (await agent.start().then((_) => sidecars.single));
+    await agent.send(_session, 'One');
+    final one = sidecar.prompt;
+    await agent.send(other, 'Two');
+    final two = sidecar.prompt;
+    expect(sidecar.sent.map((m) => m['session']), ['abc', 'def']);
+
+    Map<String, Object?> ask(int request, String question) => {
+      'request': request,
+      'tool': 'AskUserQuestion',
+      'input': {
+        'questions': [
+          {'question': question},
+        ],
+      },
+    };
+    void say(Object? prompt, String type, Map<String, Object?> more) =>
+        sidecar.say({'type': type, 'prompt': prompt, ...more});
+
+    say(one, 'message', {'message': _assistant('For one')});
+    say(two, 'message', {'message': _assistant('For two')});
+    say(one, 'ask', ask(1, 'First?'));
+    say(two, 'ask', ask(2, 'Second?'));
+    expect(replies(), ['For one']);
+    expect(agent.turnFor(other.path)!.replies.single.text, 'For two');
+    expect(agent.questionsFor(_session.path)!.questions.single.text, 'First?');
+    expect(agent.questionsFor(other.path)!.questions.single.text, 'Second?');
+
+    agent.dismissQuestions(other.path);
+    expect(sidecar.sent.last['request'], 2);
+    expect(agent.questionsFor(_session.path), isNotNull);
+
+    // One ends, with what it expects next, and the other goes on.
+    say(one, 'message', {'message': _result});
+    say(one, 'message', {
+      'message': {'type': 'prompt_suggestion', 'suggestion': 'Go on'},
+    });
+    expect(agent.busyIn(_session.path), isFalse);
+    expect(agent.questionsFor(_session.path), isNull);
+    expect(agent.suggestionFor(_session.path), 'Go on');
+    expect(agent.busyIn(other.path), isTrue);
+    expect(agent.suggestionFor(other.path), isNull);
+
+    sidecar.exit('exit code 1');
+    expect(agent.busyIn(other.path), isFalse);
+    expect(agent.turnFor(other.path)!.replies.last.kind, EntryKind.problem);
+    // A turn that was over stays as it was.
+    expect(replies(), ['For one']);
+  });
+
+  test('does not send to a session while Claude is at work in it', () async {
     await agent.send(_session, 'One');
     await agent.send(_session, 'Two');
     expect(sidecars.single.sent, hasLength(1));
-    expect(agent.turn!.prompt.text, 'One');
+    expect(agent.turnFor(_session.path)!.prompt.text, 'One');
   });
 
   test(
@@ -208,7 +266,7 @@ void main() {
       'input': input,
     });
 
-    final question = agent.questions!.questions.single;
+    final question = agent.questionsFor(_session.path)!.questions.single;
     expect(question.text, 'Which colour?');
     expect(question.header, 'Colour');
     expect(question.multiSelect, isFalse);
@@ -217,8 +275,8 @@ void main() {
       (label: 'Blue', description: ''),
     ]);
 
-    agent.answer({'Which colour?': 'Blue'});
-    expect(agent.questions, isNull);
+    agent.answer(_session.path, {'Which colour?': 'Blue'});
+    expect(agent.questionsFor(_session.path), isNull);
     expect(sidecar.sent.last, {
       'type': 'reply',
       'request': 7,
@@ -243,8 +301,8 @@ void main() {
         ],
       },
     });
-    agent.dismissQuestions();
-    expect(agent.questions, isNull);
+    agent.dismissQuestions(_session.path);
+    expect(agent.questionsFor(_session.path), isNull);
     final reply = sidecars.single.sent.last;
     expect(reply['request'], 7);
     expect((reply['result'] as Map)['behavior'], 'deny');
@@ -257,7 +315,7 @@ void main() {
       'tool': 'Bash',
       'input': {'command': 'rm -rf /'},
     });
-    expect(agent.questions, isNull);
+    expect(agent.questionsFor(_session.path), isNull);
     final reply = sidecars.single.sent.last;
     expect(reply['request'], 8);
     expect((reply['result'] as Map)['behavior'], 'deny');
@@ -278,16 +336,19 @@ void main() {
       });
       sidecars.single.exit('exit code 1');
 
-      expect(agent.busy, isFalse);
-      expect(agent.questions, isNull);
+      expect(agent.busyIn(_session.path), isFalse);
+      expect(agent.questionsFor(_session.path), isNull);
       expect(agent.problem, contains('exit code 1'));
-      expect(agent.turn!.replies.single.kind, EntryKind.problem);
+      expect(
+        agent.turnFor(_session.path)!.replies.single.kind,
+        EntryKind.problem,
+      );
 
       await agent.send(_session, 'Again');
       expect(sidecars, hasLength(2));
       expect(agent.problem, isNull);
       expect(sidecars.last.sent.single['text'], 'Again');
-      expect(agent.busy, isTrue);
+      expect(agent.busyIn(_session.path), isTrue);
     },
   );
 
@@ -295,7 +356,7 @@ void main() {
     startFailure = 'Could not start node';
     await agent.send(_session, 'Hello');
     expect(agent.problem, 'Could not start node');
-    expect(agent.busy, isFalse);
+    expect(agent.busyIn(_session.path), isFalse);
     expect(replies(), ['Could not start node']);
 
     // A sidecar that starts and finds no claude says so, then stops.
@@ -335,7 +396,7 @@ void main() {
   test('an error of the SDK ends the turn', () async {
     await agent.send(_session, 'Hello');
     sidecars.single.about('error', {'message': 'Boom'});
-    expect(agent.busy, isFalse);
+    expect(agent.busyIn(_session.path), isFalse);
     expect(replies(), ['Boom']);
   });
 

@@ -161,9 +161,12 @@ class SessionController extends ChangeNotifier {
   }
 
   /// Whether [send] can be used: a session is shown and Claude is not at
-  /// work on the prompt before.
+  /// work on the prompt before of it.
   bool get canSend =>
-      agent != null && !agent!.busy && _shownInfo != null && !_disposed;
+      agent != null &&
+      !agent!.busyIn(_shownSession) &&
+      _shownInfo != null &&
+      !_disposed;
 
   SessionInfo? get _shownInfo =>
       _store.sessions.where((s) => s.path == _shownSession).firstOrNull;
@@ -300,11 +303,9 @@ class SessionController extends ChangeNotifier {
         (e.toolResult?.toLowerCase().contains(_query) ?? false);
     final rows = <Object>[];
     var entryCount = 0;
-    final turn = agent?.turn;
+    final turn = agent?.turnFor(_shownSession);
     final loaded = _exchanges ?? const <Exchange>[];
-    _shown = turn != null && turn.session.path == _shownSession
-        ? turn.among(loaded)
-        : loaded;
+    _shown = turn != null ? turn.among(loaded) : loaded;
     for (final exchange in _shown) {
       final entries = [
         for (final e in [exchange.prompt, ...exchange.replies])

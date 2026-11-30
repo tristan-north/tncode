@@ -237,12 +237,13 @@ class _ComposerState extends State<Composer> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final agent = widget.agent;
-    final questions = agent.questions;
     final problem = agent.problem;
     final notice = agent.notice;
     final suggestion = _suggestion;
     final empty = _field.text.isEmpty;
-    final turn = agent.turn?.session.path == widget.session ? agent.turn : null;
+    // What Claude does and asks in another session is shown there.
+    final turn = agent.turnFor(widget.session);
+    final questions = agent.questionsFor(widget.session);
     // The box that comes back when the questions are answered is a new one,
     // which takes the keyboard as the first did.
     if (_asked && questions == null) {
@@ -256,7 +257,7 @@ class _ComposerState extends State<Composer> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (agent.busy)
+          if (turn?.running ?? false)
             LinearProgressIndicator(
               minHeight: 2,
               color: colors.tertiary,
@@ -296,8 +297,9 @@ class _ComposerState extends State<Composer> {
                         // Its state is of these questions and no others.
                         key: ObjectKey(questions),
                         questions: questions,
-                        onAnswer: agent.answer,
-                        onDismiss: agent.dismissQuestions,
+                        onAnswer: (answers) =>
+                            agent.answer(widget.session, answers),
+                        onDismiss: () => agent.dismissQuestions(widget.session),
                       )
                     else
                       _buildField(suggestion, empty),
@@ -317,103 +319,90 @@ class _ComposerState extends State<Composer> {
   Widget _buildField(String? suggestion, bool empty) {
     final offered = _offered;
     if (_picked >= offered.length) _picked = 0;
-    final field = Row(
+    final field = KeyedSubtree(
       // The box stays the one it is, and keeps the keyboard, when the
       // images come over it.
       key: _fieldKey,
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        Expanded(
-          // These are found before the keys reach the box, or the page,
-          // which would move the keyboard to the next control for Tab.
-          child: CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.enter): _enter,
-              const SingleActivator(LogicalKeyboardKey.numpadEnter): _enter,
-              if (offered.isNotEmpty) ...{
-                const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
-                    _pick(1),
-                const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
-                    _pick(-1),
-                const SingleActivator(LogicalKeyboardKey.tab): _completePicked,
-                const SingleActivator(LogicalKeyboardKey.escape): () =>
-                    setState(() => _menuClosed = true),
-              },
-              if (empty && _images.isNotEmpty)
-                const SingleActivator(LogicalKeyboardKey.backspace): () =>
-                    _detach(_images.last),
-              if (empty && suggestion != null) ...{
-                const SingleActivator(LogicalKeyboardKey.tab): _takeSuggestion,
-                const SingleActivator(LogicalKeyboardKey.arrowRight):
-                    _takeSuggestion,
-              },
-            },
-            // The menu is as wide as the box, and stands on it.
-            child: LayoutBuilder(
-              builder: (context, box) => OverlayPortal(
-                controller: _menu,
-                overlayChildBuilder: (context) => offered.isEmpty
-                    ? const SizedBox.shrink()
-                    : CompositedTransformFollower(
-                        link: _fieldLink,
-                        showWhenUnlinked: false,
-                        targetAnchor: Alignment.topLeft,
-                        followerAnchor: Alignment.bottomLeft,
-                        offset: const Offset(0, -4),
-                        child: Align(
-                          alignment: Alignment.bottomLeft,
-                          child: SizedBox(
-                            width: box.maxWidth,
-                            // A click in the menu is not one outside the
-                            // box, which would take the keyboard from it.
-                            child: TextFieldTapRegion(
-                              child: CommandMenu(
-                                commands: offered,
-                                selected: _picked,
-                                onPick: _complete,
-                              ),
-                            ),
+      // These are found before the keys reach the box, or the page,
+      // which would move the keyboard to the next control for Tab.
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.enter): _enter,
+          const SingleActivator(LogicalKeyboardKey.numpadEnter): _enter,
+          if (offered.isNotEmpty) ...{
+            const SingleActivator(LogicalKeyboardKey.arrowDown): () => _pick(1),
+            const SingleActivator(LogicalKeyboardKey.arrowUp): () => _pick(-1),
+            const SingleActivator(LogicalKeyboardKey.tab): _completePicked,
+            const SingleActivator(LogicalKeyboardKey.escape): () =>
+                setState(() => _menuClosed = true),
+          },
+          if (empty && _images.isNotEmpty)
+            const SingleActivator(LogicalKeyboardKey.backspace): () =>
+                _detach(_images.last),
+          if (empty && suggestion != null) ...{
+            const SingleActivator(LogicalKeyboardKey.tab): _takeSuggestion,
+            const SingleActivator(LogicalKeyboardKey.arrowRight):
+                _takeSuggestion,
+          },
+        },
+        // The menu is as wide as the box, and stands on it.
+        child: LayoutBuilder(
+          builder: (context, box) => OverlayPortal(
+            controller: _menu,
+            overlayChildBuilder: (context) => offered.isEmpty
+                ? const SizedBox.shrink()
+                : CompositedTransformFollower(
+                    link: _fieldLink,
+                    showWhenUnlinked: false,
+                    targetAnchor: Alignment.topLeft,
+                    followerAnchor: Alignment.bottomLeft,
+                    offset: const Offset(0, -4),
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: SizedBox(
+                        width: box.maxWidth,
+                        // A click in the menu is not one outside the
+                        // box, which would take the keyboard from it.
+                        child: TextFieldTapRegion(
+                          child: CommandMenu(
+                            commands: offered,
+                            selected: _picked,
+                            onPick: _complete,
                           ),
                         ),
                       ),
-                child: CompositedTransformTarget(
-                  link: _fieldLink,
-                  // A paste in the box is done here, for it to take images.
-                  child: Actions(
-                    actions: {
-                      PasteTextIntent: CallbackAction<PasteTextIntent>(
-                        onInvoke: (_) => _paste(),
-                      ),
-                    },
-                    child: TextField(
-                      controller: _field,
-                      focusNode: _focus,
-                      minLines: 1,
-                      maxLines: 8,
-                      style: const TextStyle(fontSize: 14, height: 1.4),
-                      decoration: InputDecoration(
-                        hintText: suggestion ?? 'Message Claude',
-                        hintMaxLines: 1,
-                        isDense: true,
-                        border: const OutlineInputBorder(),
-                      ),
                     ),
+                  ),
+            child: CompositedTransformTarget(
+              link: _fieldLink,
+              // A paste in the box is done here, for it to take images.
+              child: Actions(
+                actions: {
+                  PasteTextIntent: CallbackAction<PasteTextIntent>(
+                    onInvoke: (_) => _paste(),
+                  ),
+                },
+                child: TextField(
+                  controller: _field,
+                  focusNode: _focus,
+                  minLines: 1,
+                  maxLines: 8,
+                  style: const TextStyle(fontSize: 14, height: 1.4),
+                  decoration: InputDecoration(
+                    hintText: suggestion ?? 'Message Claude',
+                    hintMaxLines: 1,
+                    isDense: true,
+                    border: const OutlineInputBorder(),
                   ),
                 ),
               ),
             ),
           ),
         ),
-        const SizedBox(width: 8),
-        IconButton.filledTonal(
-          tooltip: widget.agent.busy ? 'Claude is at work' : 'Send (Enter)',
-          icon: const Icon(Icons.arrow_upward, size: 18),
-          onPressed: empty && _images.isEmpty || !widget.canSend ? null : _send,
-        ),
-      ],
+      ),
     );
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_images.isNotEmpty)
           Padding(

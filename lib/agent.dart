@@ -12,7 +12,8 @@ import 'sessions.dart';
 import 'sidecar.dart';
 
 /// Sends prompts to Claude, through the sidecar, and holds what comes back
-/// for the one that was sent last. One prompt is sent at a time.
+/// for the one that was sent last in each session. A session takes one
+/// prompt at a time, and any number of sessions can be at work at once.
 class Agent extends ChangeNotifier {
   Agent({this._start = NodeSidecar.start});
 
@@ -21,13 +22,17 @@ class Agent extends ChangeNotifier {
   Future<void>? _starting;
   bool _disposed = false;
 
-  /// The prompt that was sent last and its replies. It is kept when Claude
-  /// has finished, until another prompt is sent.
-  LiveTurn? get turn => _turn;
-  LiveTurn? _turn;
+  /// The prompt that was sent last in each session, by the session's path.
+  final _turns = <String, LiveTurn>{};
 
-  /// Whether Claude is at work on [turn], so that nothing can be sent.
-  bool get busy => _turn?.running ?? false;
+  /// The prompt that was sent last in the session at [path], and its
+  /// replies. It is kept when Claude has finished, until another prompt is
+  /// sent there.
+  LiveTurn? turnFor(String? path) => _turns[path];
+
+  /// Whether Claude is at work in the session at [path], so that nothing
+  /// can be sent there.
+  bool busyIn(String? path) => _turns[path]?.running ?? false;
 
   /// Why nothing can be sent, when the sidecar could not start or stopped.
   /// Sending tries to start it again.
@@ -40,17 +45,19 @@ class Agent extends ChangeNotifier {
   String? get notice => _notice;
   String? _notice;
 
-  /// What Claude has asked and waits to have answered.
-  Questions? get questions => _questions;
-  Questions? _questions;
+  /// What Claude has asked in each session and waits to have answered.
+  final _questions = <String, Questions>{};
 
-  /// What Claude expects to be said next, and the session to say it in.
-  ({String session, String text})? _suggestion;
+  /// What Claude has asked in the session at [path] and waits to have
+  /// answered.
+  Questions? questionsFor(String? path) => _questions[path];
+
+  /// What Claude expects to be said next in each session.
+  final _suggestions = <String, String>{};
 
   /// What Claude expects to be said next in the session at [path], if it
   /// has said.
-  String? suggestionFor(String? path) =>
-      _suggestion?.session == path ? _suggestion?.text : null;
+  String? suggestionFor(String? path) => _suggestions[path];
 
   /// The slash commands of each project that has been asked about, by its
   /// directory.
@@ -105,9 +112,9 @@ class Agent extends ChangeNotifier {
     String text, {
     List<Uint8List> images = const [],
   }) async {
-    if (busy) return;
-    final turn = _turn = LiveTurn(session, text, images: images);
-    _suggestion = null;
+    if (busyIn(session.path)) return;
+    final turn = _turns[session.path] = LiveTurn(session, text, images: images);
+    _suggestions.remove(session.path);
     _problem = null;
     _notifyNow();
 
@@ -138,21 +145,20 @@ class Agent extends ChangeNotifier {
     _notifyNow();
   }
 
-  /// Answers the [questions], with the answer to each by its text.
-  void answer(Map<String, String> answers) {
-    final questions = _questions;
+  /// Answers the questions of the session at [path], with the answer to
+  /// each by its text.
+  void answer(String? path, Map<String, String> answers) {
+    final questions = _questions.remove(path);
     if (questions == null) return;
     _reply(questions.request, questions.answer(answers));
-    _questions = null;
     _notifyNow();
   }
 
-  /// Leaves the [questions] without an answer.
-  void dismissQuestions() {
-    final questions = _questions;
+  /// Leaves the questions of the session at [path] without an answer.
+  void dismissQuestions(String? path) {
+    final questions = _questions.remove(path);
     if (questions == null) return;
     _deny(questions.request, 'The user dismissed the question.');
-    _questions = null;
     _notifyNow();
   }
 
@@ -173,8 +179,10 @@ class Agent extends ChangeNotifier {
   }
 
   void _handle(Map<String, dynamic> message) {
-    // Messages for the prompt before can come late.
-    final turn = message['prompt'] == _turn?.id ? _turn : null;
+    // Messages for the prompt before of a session can come late.
+    final turn = _turns.values
+        .where((turn) => turn.id == message['prompt'])
+        .firstOrNull;
     switch (message['type']) {
       case 'ready':
         _problem = null;
@@ -196,11 +204,11 @@ class Agent extends ChangeNotifier {
         if (sdkMessage['type'] == 'prompt_suggestion') {
           final text = sdkMessage['suggestion'];
           if (text is! String || text.trim().isEmpty) return;
-          _suggestion = (session: turn.session.path, text: text.trim());
+          _suggestions[turn.session.path] = text.trim();
           return _notifyNow();
         }
         if (!turn.add(sdkMessage)) return;
-        if (!turn.running) _questions = null;
+        if (!turn.running) _questions.remove(turn.session.path);
         if (sdkMessage['type'] == 'stream_event') {
           _notifySoon();
         } else {
@@ -216,7 +224,7 @@ class Agent extends ChangeNotifier {
           // Auto mode asks when it will no longer decide by itself.
           _deny(request, 'tncode cannot ask the user for permission yet.');
         } else {
-          _questions = questions;
+          _questions[turn!.session.path] = questions;
           _notifyNow();
         }
       case 'commands':
@@ -239,12 +247,16 @@ class Agent extends ChangeNotifier {
     _commandsAsked.clear();
     // A sidecar that could not start has said why before it stopped.
     _problem ??= 'The sidecar stopped ($reason). Sending starts it again.';
-    _ended(_turn, 'The sidecar stopped ($reason)');
+    for (final turn in _turns.values) {
+      turn.end('The sidecar stopped ($reason)');
+    }
+    _questions.clear();
+    _notifyNow();
   }
 
   void _ended(LiveTurn? turn, String? failure) {
     turn?.end(failure);
-    if (turn != null) _questions = null;
+    if (turn != null) _questions.remove(turn.session.path);
     _notifyNow();
   }
 

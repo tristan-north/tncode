@@ -30,8 +30,11 @@ prompt is typed in, and `tool/sync-sdk` installs the SDK that matches.
 ## Typing to Claude
 
 Enter sends what is in the box and Shift+Enter starts a new line. The reply
-is shown as it is written. One prompt is sent at a time, and every one runs
-in the `auto` permission mode, in the directory of its session.
+is shown as it is written. A session takes one prompt at a time, and any
+number of sessions can be at work at once: the line over the box moves
+while Claude is at work in the session that is shown. Every prompt runs in
+the `auto` permission mode, in the directory of its session, so two sessions
+of one project work on the same files.
 
 - When Claude asks something with its AskUserQuestion tool, the questions
   take the place of the box until they are answered or dismissed.

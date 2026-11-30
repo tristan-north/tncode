@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tncode/agent.dart';
 import 'package:tncode/command_menu.dart';
 import 'package:tncode/composer.dart';
+import 'package:tncode/question_panel.dart';
+import 'package:tncode/sessions.dart';
 
 import 'agent_test.dart' show FakeSidecar;
 
@@ -137,6 +139,52 @@ void main() {
     await tester.enterText(find.byType(TextField), '/cl');
     await tester.pump();
     expect(find.byType(CommandMenu), findsOneWidget);
+  });
+
+  testWidgets('shows that Claude is at work, and what it asks, only in the '
+      'session of the prompt', (tester) async {
+    await open(tester);
+    SessionInfo session(String id) => SessionInfo(
+      id: id,
+      path: '/sessions/$id.jsonl',
+      title: 'A session',
+      projectDir: dir,
+      lastActivity: DateTime(2026),
+    );
+    Future<void> ask(SessionInfo session) async {
+      await agent.send(session, 'Hello');
+      sidecar.about('ask', {
+        'request': 1,
+        'tool': 'AskUserQuestion',
+        'input': {
+          'questions': [
+            {
+              'question': 'Which one?',
+              'header': 'Pick',
+              'options': [
+                {'label': 'This', 'description': ''},
+                {'label': 'That', 'description': ''},
+              ],
+              'multiSelect': false,
+            },
+          ],
+        },
+      });
+      await tester.pump();
+    }
+
+    await ask(session('other'));
+    expect(agent.questionsFor('/sessions/other.jsonl'), isNotNull);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.byType(QuestionPanel), findsNothing);
+
+    // The other session is still at work.
+    await ask(session('abc'));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.byType(QuestionPanel), findsOneWidget);
+    // The times under the box count up until the turn is over.
+    sidecar.about('done');
+    await tester.pump(const Duration(milliseconds: 200));
   });
 
   group('pasting', () {
