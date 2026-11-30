@@ -11,6 +11,12 @@ import 'dart:typed_data';
 class EntryImage {
   EntryImage(this.bytes, this.width, this.height);
 
+  /// The image that [bytes] are the file of.
+  factory EntryImage.of(Uint8List bytes) {
+    final size = _imageSize(bytes);
+    return EntryImage(bytes, size?.$1, size?.$2);
+  }
+
   final Uint8List bytes;
   final int? width;
   final int? height;
@@ -308,8 +314,7 @@ EntryImage? _decodeImage(Map block) {
   } on FormatException {
     return null;
   }
-  final size = _imageSize(bytes);
-  return EntryImage(bytes, size?.$1, size?.$2);
+  return EntryImage.of(bytes);
 }
 
 /// Reads the pixel size from a PNG, GIF or JPEG header.

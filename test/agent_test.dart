@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tncode/agent.dart';
@@ -103,6 +104,19 @@ void main() {
     expect(agent.turn, isNotNull);
     sidecars.single.about('done');
     expect(replies(), ['Hi']);
+  });
+
+  test('sends the images of a prompt, and shows them', () async {
+    final image = Uint8List.fromList([1, 2, 3]);
+    await agent.send(_session, 'Look', images: [image]);
+    expect(sidecars.single.sent.single['images'], [
+      {'mediaType': 'image/png', 'data': 'AQID'},
+    ]);
+    expect(agent.turn!.prompt.images.single.bytes, image);
+
+    sidecars.single.message(_result);
+    await agent.send(_session, 'No image');
+    expect(sidecars.single.sent.last.containsKey('images'), isFalse);
   });
 
   test('does not send while Claude is at work', () async {
@@ -335,5 +349,33 @@ void main() {
     await agent.start();
     agent.dispose();
     expect(sidecars.single.killed, isTrue);
+  });
+
+  test('asks for the commands of a project once, and holds them', () async {
+    final dir = _session.projectDir;
+    expect(agent.commandsFor(dir), isEmpty);
+    await agent.loadCommands(dir);
+    await agent.loadCommands(dir);
+    final sidecar = sidecars.single;
+    expect(sidecar.sent, [
+      {'type': 'commands', 'cwd': dir},
+    ]);
+
+    sidecar.say({
+      'type': 'commands',
+      'cwd': dir,
+      'commands': [
+        {'name': 'clear', 'description': 'Start afresh', 'argumentHint': ''},
+      ],
+    });
+    expect(agent.commandsFor(dir).single.name, 'clear');
+    expect(agent.commandsFor('/elsewhere'), isEmpty);
+    expect(changes, 1);
+
+    // Those of before are kept when they cannot be found out again.
+    await agent.loadCommands(dir);
+    expect(sidecar.sent, hasLength(2));
+    sidecar.say({'type': 'commands', 'cwd': dir, 'commands': null});
+    expect(agent.commandsFor(dir).single.name, 'clear');
   });
 }

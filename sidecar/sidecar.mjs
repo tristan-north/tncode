@@ -5,14 +5,20 @@
 // Each line of stdin and of stdout is one JSON object. Logs go to stderr.
 //
 // From the app:
-//   {type: "send", prompt, text, cwd, session}
+//   {type: "send", prompt, text, images, cwd, session}
 //       Send `text` as the next prompt of the session with id `session`, or
 //       of a new session when it is null, with `cwd` as the working
-//       directory. `prompt` is a UUID that the app makes up. It becomes the
+//       directory. `images`, which may be left out, are sent with it: each
+//       is {mediaType, data}, with the file in base64 as `data`. `text` may
+//       be empty when there are images.
+//       `prompt` is a UUID that the app makes up. It becomes the
 //       id of the prompt's message in the transcript of the session, and it
 //       comes back on what follows.
 //   {type: "reply", request, result}
 //       The answer to an "ask": a PermissionResult of the SDK.
+//   {type: "commands", cwd}
+//       Ask for the slash commands that Claude Code has in `cwd`. Nothing is
+//       sent to Claude for it.
 //
 // To the app:
 //   {type: "ready", claude, claudeVersion, sdkMadeFor}
@@ -25,6 +31,9 @@
 //   {type: "ask", prompt, request, tool, input}
 //       The SDK asks whether `tool` may be used with `input` (its canUseTool).
 //       AskUserQuestion comes this way. Answer with a "reply".
+//   {type: "commands", cwd, commands}
+//       The slash commands in `cwd` (the SlashCommands of the SDK,
+//       unchanged), or null when they could not be found out.
 //   {type: "done", prompt}         The SDK has no more messages for the prompt.
 //   {type: "error", prompt, message}
 //       The SDK threw, and has no more messages for the prompt.
@@ -146,7 +155,19 @@ async function mcpServersConnected(running) {
   }
 }
 
-async function send({ prompt, text, cwd, session }) {
+async function send({ prompt, text, images = [], cwd, session }) {
+  // The text comes first, where the app expects it to be.
+  const content =
+    images.length === 0
+      ? text
+      : [
+          ...(text ? [{ type: 'text', text }] : []),
+          ...images.map(({ mediaType, data }) => ({
+            type: 'image',
+            source: { type: 'base64', media_type: mediaType, data },
+          })),
+        ];
+
   // The prompt is given as a message, where plain text would do, for it to
   // have the id that the app gave it, and to be given when the MCP servers
   // are there.
@@ -155,7 +176,7 @@ async function send({ prompt, text, cwd, session }) {
     yield {
       type: 'user',
       uuid: prompt,
-      message: { role: 'user', content: text },
+      message: { role: 'user', content },
       parent_tool_use_id: null,
     };
   }
@@ -201,6 +222,42 @@ async function send({ prompt, text, cwd, session }) {
   }
 }
 
+/**
+ * Finds out the slash commands in `cwd`, from a Claude Code that is started
+ * for it and is given no prompt.
+ */
+async function commands({ cwd }) {
+  let stop;
+  const stopped = new Promise((resolve) => (stop = resolve));
+  // A prompt that does not come keeps Claude Code waiting for it.
+  async function* noPrompt() {
+    await stopped;
+  }
+
+  let running;
+  let found = null;
+  try {
+    running = query({
+      prompt: noPrompt(),
+      options: {
+        cwd,
+        pathToClaudeCodeExecutable: claude,
+        systemPrompt: { type: 'preset', preset: 'claude_code' },
+        stderr: (data) => process.stderr.write(data),
+      },
+    });
+    queries.add(running);
+    found = await running.supportedCommands();
+  } catch (error) {
+    log('could not ask for the commands:', error?.message ?? error);
+  } finally {
+    running?.close();
+    queries.delete(running);
+    stop();
+  }
+  emit({ type: 'commands', cwd, commands: found });
+}
+
 function reply({ request, result }) {
   const resolve = asks.get(request);
   if (!resolve) return log('reply to unknown request', request);
@@ -223,6 +280,7 @@ lines.on('line', (line) => {
   }
   if (request?.type === 'send') send(request);
   else if (request?.type === 'reply') reply(request);
+  else if (request?.type === 'commands') commands(request);
   else log('unknown request:', line);
 });
 lines.on('close', shutDown);

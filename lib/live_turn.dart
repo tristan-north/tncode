@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'conversation.dart';
 import 'sessions.dart';
@@ -13,8 +14,16 @@ import 'sessions.dart';
 /// What only the turn has is the text that is still being written, and what
 /// a subagent does.
 class LiveTurn {
-  LiveTurn(this.session, String text) : id = _uuid() {
-    prompt = Entry(EntryKind.user, text, id: '$id/0', time: DateTime.now());
+  /// [images] are the files of the images that are sent with [text].
+  LiveTurn(this.session, String text, {List<Uint8List> images = const []})
+    : id = _uuid() {
+    prompt = Entry(
+      EntryKind.user,
+      text,
+      id: '$id/0',
+      time: DateTime.now(),
+      images: [for (final image in images) EntryImage.of(image)],
+    );
   }
 
   /// The id that the prompt's message is given, in the transcript too.

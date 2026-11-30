@@ -4,6 +4,9 @@ import 'package:material_ui/material_ui.dart';
 import 'dart:async';
 
 import 'agent.dart';
+import 'command_menu.dart';
+import 'commands.dart';
+import 'conversation.dart';
 import 'live_turn.dart';
 import 'question_panel.dart';
 import 'theme.dart';
@@ -15,11 +18,22 @@ import 'theme.dart';
 /// said next, if it has said. Tab or the right arrow puts that in the box
 /// to be changed or sent. When Claude has asked something, its questions
 /// take the place of the box until they are answered.
+///
+/// While a slash and the start of a command's name are all that is in the
+/// box, a menu over it offers the commands of the project that it can be
+/// completed to. The arrows pick one, Tab or Enter puts it in the box, and
+/// Escape closes the menu.
+///
+/// Pasting when the clipboard holds an image and no text attaches the image
+/// to the prompt. The images that are attached are shown over the box, each
+/// with a button that takes it off, as Backspace in an empty box does for
+/// the last. They are sent with what is typed, or by themselves.
 class Composer extends StatefulWidget {
   const Composer({
     super.key,
     required this.agent,
     required this.session,
+    required this.projectDir,
     required this.canSend,
     required this.onSend,
   });
@@ -29,9 +43,19 @@ class Composer extends StatefulWidget {
   /// The path of the session that is shown, which is the one typed to.
   final String? session;
 
+  /// The directory of that session's project, whose slash commands are
+  /// offered.
+  final String? projectDir;
+
   /// Whether a prompt can be sent now.
   final bool canSend;
-  final ValueChanged<String> onSend;
+
+  /// Called with what was typed and the images that were attached, as PNG
+  /// files.
+  final void Function(String text, List<Uint8List> images) onSend;
+
+  /// The channel of the app's runner that gives the image on the clipboard.
+  static const clipboard = MethodChannel('tncode/clipboard');
 
   @override
   State<Composer> createState() => _ComposerState();
@@ -45,7 +69,10 @@ class _ComposerState extends State<Composer> {
   void initState() {
     super.initState();
     // The keys and the button depend on whether the box is empty.
-    _field.addListener(() => setState(() {}));
+    _field.addListener(_typed);
+    // The commands come from the agent a moment after they are asked for.
+    widget.agent.addListener(_agentChanged);
+    _menu.show();
     // The box takes the keyboard when it appears. Its autofocus would not
     // do: the page asks first, for its shortcuts.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -54,7 +81,19 @@ class _ComposerState extends State<Composer> {
   }
 
   @override
+  void didUpdateWidget(Composer old) {
+    super.didUpdateWidget(old);
+    if (old.agent != widget.agent) {
+      old.agent.removeListener(_agentChanged);
+      widget.agent.addListener(_agentChanged);
+    }
+    // The start of a command that is in the box is now of another project.
+    if (old.projectDir != widget.projectDir && _query != null) _loadCommands();
+  }
+
+  @override
   void dispose() {
+    widget.agent.removeListener(_agentChanged);
     _field.dispose();
     _focus.dispose();
     super.dispose();
@@ -66,13 +105,124 @@ class _ComposerState extends State<Composer> {
   /// last built.
   bool _asked = false;
 
+  /// The menu of commands is always in the overlay, and is empty when
+  /// there is nothing to offer.
+  final _menu = OverlayPortalController();
+  final _fieldLink = LayerLink();
+
+  /// What is typed of a command's name, when that is all that is in the
+  /// box.
+  String? _query;
+
+  /// The index, among the commands offered, of the one that is picked.
+  int _picked = 0;
+
+  /// Whether Escape closed the menu. It stays closed until the box holds
+  /// something other than the start of a command.
+  bool _menuClosed = false;
+
+  /// The commands that what is typed can be completed to: those in the
+  /// menu, which is not shown when there are none.
+  List<SlashCommand> get _offered {
+    final query = _query;
+    if (query == null || _menuClosed) return const [];
+    return matchingCommands(widget.agent.commandsFor(widget.projectDir), query);
+  }
+
+  void _agentChanged() => setState(() {});
+
+  void _typed() {
+    final query = commandQuery(_field.text);
+    if (query != _query) {
+      // The commands are asked for again whenever one is begun, as skills
+      // come and go.
+      if (_query == null) _loadCommands();
+      if (query == null) _menuClosed = false;
+      _query = query;
+      _picked = 0;
+    }
+    setState(() {});
+  }
+
+  void _loadCommands() {
+    final projectDir = widget.projectDir;
+    if (projectDir != null) widget.agent.loadCommands(projectDir);
+  }
+
+  void _pick(int step) {
+    final count = _offered.length;
+    if (count > 0) setState(() => _picked = (_picked + step) % count);
+  }
+
+  /// Puts [command] in the box, with a space after it for what it takes.
+  void _complete(SlashCommand command) {
+    final text = '/${command.name} ';
+    _field.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  void _completePicked() => _complete(_offered[_picked]);
+
+  /// Enter completes the command that is picked, and sends it when it is
+  /// already what is in the box.
+  void _enter() {
+    final offered = _offered;
+    if (offered.isEmpty || _field.text == '/${offered[_picked].name}') {
+      _send();
+    } else {
+      _completePicked();
+    }
+  }
+
   void _send() {
     final text = _field.text.trim();
     // Enter in an empty box does not send the suggestion.
-    if (text.isEmpty || !widget.canSend) return;
-    widget.onSend(text);
+    if (text.isEmpty && _images.isEmpty || !widget.canSend) return;
+    widget.onSend(text, [for (final image in _images) image.bytes]);
     _field.clear();
+    setState(() => _images = const []);
   }
+
+  static const _fieldKey = ValueKey('field');
+
+  /// The images that are attached to the prompt.
+  List<EntryImage> _images = const [];
+
+  /// Puts the text on the clipboard in the box, as a paste does. When there
+  /// is none, attaches the image on the clipboard, if there is one. Cells
+  /// copied from a spreadsheet are both, and are wanted as text.
+  Future<void> _paste() async {
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (!mounted) return;
+    if (text != null && text.isNotEmpty) {
+      final value = _field.value;
+      final selection = value.selection.isValid
+          ? value.selection
+          : TextSelection.collapsed(offset: value.text.length);
+      _field.value = TextEditingValue(
+        text: value.text.replaceRange(selection.start, selection.end, text),
+        selection: TextSelection.collapsed(
+          offset: selection.start + text.length,
+        ),
+      );
+      return;
+    }
+    Uint8List? image;
+    try {
+      image = await Composer.clipboard.invokeMethod<Uint8List>('image');
+    } on PlatformException {
+      // As when there is no image.
+    } on MissingPluginException {
+      // The same.
+    }
+    if (image == null || !mounted) return;
+    setState(() => _images = [..._images, EntryImage.of(image!)]);
+  }
+
+  void _detach(EntryImage image) =>
+      setState(() => _images = [..._images]..remove(image));
 
   void _takeSuggestion() {
     final suggestion = _suggestion;
@@ -165,7 +315,12 @@ class _ComposerState extends State<Composer> {
   }
 
   Widget _buildField(String? suggestion, bool empty) {
-    return Row(
+    final offered = _offered;
+    if (_picked >= offered.length) _picked = 0;
+    final field = Row(
+      // The box stays the one it is, and keeps the keyboard, when the
+      // images come over it.
+      key: _fieldKey,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Expanded(
@@ -173,25 +328,78 @@ class _ComposerState extends State<Composer> {
           // which would move the keyboard to the next control for Tab.
           child: CallbackShortcuts(
             bindings: {
-              const SingleActivator(LogicalKeyboardKey.enter): _send,
-              const SingleActivator(LogicalKeyboardKey.numpadEnter): _send,
+              const SingleActivator(LogicalKeyboardKey.enter): _enter,
+              const SingleActivator(LogicalKeyboardKey.numpadEnter): _enter,
+              if (offered.isNotEmpty) ...{
+                const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                    _pick(1),
+                const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                    _pick(-1),
+                const SingleActivator(LogicalKeyboardKey.tab): _completePicked,
+                const SingleActivator(LogicalKeyboardKey.escape): () =>
+                    setState(() => _menuClosed = true),
+              },
+              if (empty && _images.isNotEmpty)
+                const SingleActivator(LogicalKeyboardKey.backspace): () =>
+                    _detach(_images.last),
               if (empty && suggestion != null) ...{
                 const SingleActivator(LogicalKeyboardKey.tab): _takeSuggestion,
                 const SingleActivator(LogicalKeyboardKey.arrowRight):
                     _takeSuggestion,
               },
             },
-            child: TextField(
-              controller: _field,
-              focusNode: _focus,
-              minLines: 1,
-              maxLines: 8,
-              style: const TextStyle(fontSize: 14, height: 1.4),
-              decoration: InputDecoration(
-                hintText: suggestion ?? 'Message Claude',
-                hintMaxLines: 1,
-                isDense: true,
-                border: const OutlineInputBorder(),
+            // The menu is as wide as the box, and stands on it.
+            child: LayoutBuilder(
+              builder: (context, box) => OverlayPortal(
+                controller: _menu,
+                overlayChildBuilder: (context) => offered.isEmpty
+                    ? const SizedBox.shrink()
+                    : CompositedTransformFollower(
+                        link: _fieldLink,
+                        showWhenUnlinked: false,
+                        targetAnchor: Alignment.topLeft,
+                        followerAnchor: Alignment.bottomLeft,
+                        offset: const Offset(0, -4),
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: SizedBox(
+                            width: box.maxWidth,
+                            // A click in the menu is not one outside the
+                            // box, which would take the keyboard from it.
+                            child: TextFieldTapRegion(
+                              child: CommandMenu(
+                                commands: offered,
+                                selected: _picked,
+                                onPick: _complete,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                child: CompositedTransformTarget(
+                  link: _fieldLink,
+                  // A paste in the box is done here, for it to take images.
+                  child: Actions(
+                    actions: {
+                      PasteTextIntent: CallbackAction<PasteTextIntent>(
+                        onInvoke: (_) => _paste(),
+                      ),
+                    },
+                    child: TextField(
+                      controller: _field,
+                      focusNode: _focus,
+                      minLines: 1,
+                      maxLines: 8,
+                      style: const TextStyle(fontSize: 14, height: 1.4),
+                      decoration: InputDecoration(
+                        hintText: suggestion ?? 'Message Claude',
+                        hintMaxLines: 1,
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -200,7 +408,85 @@ class _ComposerState extends State<Composer> {
         IconButton.filledTonal(
           tooltip: widget.agent.busy ? 'Claude is at work' : 'Send (Enter)',
           icon: const Icon(Icons.arrow_upward, size: 18),
-          onPressed: empty || !widget.canSend ? null : _send,
+          onPressed: empty && _images.isEmpty || !widget.canSend ? null : _send,
+        ),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_images.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final image in _images)
+                  _Attached(image, onRemove: () => _detach(image)),
+              ],
+            ),
+          ),
+        field,
+      ],
+    );
+  }
+}
+
+/// An image that is attached to the prompt, small, with a button on its
+/// corner that takes it off.
+class _Attached extends StatelessWidget {
+  const _Attached(this.image, {required this.onRemove});
+
+  final EntryImage image;
+  final VoidCallback onRemove;
+
+  static const _height = 64.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final width = image.width, height = image.height;
+    // As wide as the image is at this height, within reason, and known
+    // before the image is decoded.
+    final shownWidth = width != null && height != null && height > 0
+        ? (width * _height / height).clamp(32.0, 160.0)
+        : _height;
+    return Stack(
+      children: [
+        Container(
+          width: shownWidth,
+          height: _height,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: colors.outlineVariant),
+          ),
+          child: Image.memory(
+            image.bytes,
+            cacheHeight: 128,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => const Center(child: Text('[image]')),
+          ),
+        ),
+        Positioned(
+          top: 2,
+          right: 2,
+          child: Tooltip(
+            message: 'Remove the image',
+            child: Material(
+              color: colors.surfaceContainerHighest.withValues(alpha: 0.9),
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onRemove,
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(Icons.close, size: 24),
+                ),
+              ),
+            ),
+          ),
         ),
       ],
     );

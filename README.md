@@ -42,6 +42,18 @@ in the `auto` permission mode, in the directory of its session.
 - What a subagent does is shown under the tool call that started it.
 - After a reply, the empty box shows what Claude expects to be said next. Tab
   or the right arrow puts that in the box.
+- A slash at the start of the box opens a menu of the project's slash
+  commands and skills, which narrows as the name is typed. Up and Down pick
+  one, Tab or Enter puts it in the box, a click does the same, and Escape
+  closes the menu. Enter sends a command whose name is typed in full. The
+  commands are asked of a Claude Code that is started in the project for it
+  and is given no prompt.
+- Ctrl+V, when the clipboard holds an image and no text, attaches the image
+  to the prompt. The images attached are shown over the box, each with a
+  button that takes it off, and Backspace in an empty box takes off the
+  last. They are sent with what is typed, or by themselves. Flutter gives
+  only the text of the clipboard, so the image comes from the app's runner,
+  `linux/runner/my_application.cc`, as a PNG.
 - A new Claude Code is started for every prompt, and is given the prompt
   when its MCP servers have connected, so that Claude has their tools from
   the start. Under the box is how long that took for the last prompt, from
@@ -81,6 +93,7 @@ the id of the prompt's own message and gives it to the SDK.
 | `lib/agent.dart` | Sending a prompt to Claude and holding what comes back |
 | `lib/live_turn.dart` | The prompt that was sent and its replies so far, and putting them among those of the transcript |
 | `lib/composer.dart` | The box that a prompt is typed in |
+| `lib/commands.dart`, `lib/command_menu.dart` | The slash commands, and the menu that completes one |
 | `lib/questions.dart`, `lib/question_panel.dart` | The questions Claude asks, and answering them |
 | `lib/session_controller.dart` | Which session is open and what of it is shown |
 | `lib/home_page.dart` | The page: top bar, search, the list of exchanges |

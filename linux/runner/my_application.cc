@@ -2,11 +2,14 @@
 
 #include <flutter_linux/flutter_linux.h>
 
+#include <cstring>
+
 #include "flutter/generated_plugin_registrant.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  FlMethodChannel* clipboard_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -14,6 +17,38 @@ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+}
+
+// Answers the call that asked for the image on the clipboard, with the image
+// as a PNG, or with null when the clipboard holds none.
+static void clipboard_image_cb(GtkClipboard* clipboard, GdkPixbuf* pixbuf,
+                               gpointer user_data) {
+  g_autoptr(FlMethodCall) method_call = FL_METHOD_CALL(user_data);
+  g_autoptr(FlValue) result = nullptr;
+  gchar* buffer = nullptr;
+  gsize size = 0;
+  if (pixbuf != nullptr &&
+      gdk_pixbuf_save_to_buffer(pixbuf, &buffer, &size, "png", nullptr,
+                                nullptr)) {
+    result = fl_value_new_uint8_list(reinterpret_cast<uint8_t*>(buffer), size);
+    g_free(buffer);
+  } else {
+    result = fl_value_new_null();
+  }
+  fl_method_call_respond_success(method_call, result, nullptr);
+}
+
+// The channel "tncode/clipboard", for what Flutter's own clipboard does not
+// give, which is anything but text. Its one method is "image".
+static void clipboard_method_call_cb(FlMethodChannel* channel,
+                                     FlMethodCall* method_call,
+                                     gpointer user_data) {
+  if (strcmp(fl_method_call_get_name(method_call), "image") == 0) {
+    gtk_clipboard_request_image(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
+                                clipboard_image_cb, g_object_ref(method_call));
+  } else {
+    fl_method_call_respond_not_implemented(method_call, nullptr);
+  }
 }
 
 // Implements GApplication::activate.
@@ -55,6 +90,13 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  self->clipboard_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "tncode/clipboard", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(
+      self->clipboard_channel, clipboard_method_call_cb, self, nullptr);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -102,6 +144,7 @@ static void my_application_shutdown(GApplication* application) {
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_object(&self->clipboard_channel);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 

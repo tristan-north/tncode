@@ -134,9 +134,27 @@ class _HomePageState extends State<HomePage> {
     _noteFocus.requestFocus();
   }
 
-  /// Sends [text] to Claude and shows it, wherever the view was.
-  void _send(String text) {
-    _controller.send(text);
+  /// Sends [text] and [images] to Claude and shows them, wherever the view
+  /// was.
+  void _send(String text, List<Uint8List> images) {
+    _controller.send(text, images: images);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
+  /// The height that the conversation last had.
+  double? _bodyHeight;
+
+  /// Called while the conversation is laid out, at [height], before its
+  /// list is. A view that is at its end stays there when it gets less
+  /// room, as when the box under it grows for a pasted image or another
+  /// line, so that its last lines are not cut off.
+  void _keepAtEnd(double height) {
+    final changed = _bodyHeight != null && _bodyHeight != height;
+    _bodyHeight = height;
+    if (!changed || !_scroll.hasClients) return;
+    // The list still has the measures of the height before.
+    final position = _scroll.position;
+    if (position.pixels < position.maxScrollExtent) return;
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
@@ -192,11 +210,19 @@ class _HomePageState extends State<HomePage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(child: _buildBody()),
+                          Expanded(
+                            child: LayoutBuilder(
+                              builder: (context, box) {
+                                _keepAtEnd(box.maxHeight);
+                                return _buildBody();
+                              },
+                            ),
+                          ),
                           if (_controller.session != null)
                             Composer(
                               agent: _agent,
                               session: _controller.session,
+                              projectDir: project,
                               canSend: _controller.canSend,
                               onSend: _send,
                             ),

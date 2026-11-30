@@ -168,11 +168,12 @@ class SessionController extends ChangeNotifier {
   SessionInfo? get _shownInfo =>
       _store.sessions.where((s) => s.path == _shownSession).firstOrNull;
 
-  /// Sends [text] to Claude as the next prompt of the session that is shown.
-  void send(String text) {
+  /// Sends [text] to Claude as the next prompt of the session that is shown,
+  /// with [images], which are PNG files.
+  void send(String text, {List<Uint8List> images = const []}) {
     final session = _shownInfo;
     if (!canSend || session == null) return;
-    agent!.send(session, text);
+    agent!.send(session, text, images: images);
   }
 
   void _agentChanged() {

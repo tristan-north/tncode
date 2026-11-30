@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'commands.dart';
 import 'live_turn.dart';
 import 'paths.dart';
 import 'questions.dart';
@@ -50,6 +52,31 @@ class Agent extends ChangeNotifier {
   String? suggestionFor(String? path) =>
       _suggestion?.session == path ? _suggestion?.text : null;
 
+  /// The slash commands of each project that has been asked about, by its
+  /// directory.
+  final _commands = <String, List<SlashCommand>>{};
+
+  /// The projects whose commands have been asked for and not come yet.
+  final _commandsAsked = <String>{};
+
+  /// The slash commands that Claude Code has in [projectDir], as far as
+  /// they are known: none until [loadCommands] has had its answer.
+  List<SlashCommand> commandsFor(String? projectDir) =>
+      _commands[projectDir] ?? const [];
+
+  /// Asks the sidecar for the slash commands in [projectDir]. Those known
+  /// from the time before stay until the answer comes.
+  Future<void> loadCommands(String projectDir) async {
+    if (!_commandsAsked.add(projectDir)) return;
+    await start();
+    final sidecar = _sidecar;
+    if (sidecar == null || !Directory(projectDir).existsSync()) {
+      _commandsAsked.remove(projectDir);
+    } else {
+      sidecar.send({'type': 'commands', 'cwd': projectDir});
+    }
+  }
+
   /// Text arrives many times a second. The listeners are told of it this
   /// often, so that the page does not lay its markdown out for each word.
   static const _streamInterval = Duration(milliseconds: 80);
@@ -71,10 +98,15 @@ class Agent extends ChangeNotifier {
     }
   }
 
-  /// Sends [text] as the next prompt of [session].
-  Future<void> send(SessionInfo session, String text) async {
+  /// Sends [text] as the next prompt of [session], with [images], which are
+  /// PNG files.
+  Future<void> send(
+    SessionInfo session,
+    String text, {
+    List<Uint8List> images = const [],
+  }) async {
     if (busy) return;
-    final turn = _turn = LiveTurn(session, text);
+    final turn = _turn = LiveTurn(session, text, images: images);
     _suggestion = null;
     _problem = null;
     _notifyNow();
@@ -93,6 +125,11 @@ class Agent extends ChangeNotifier {
         'type': 'send',
         'prompt': turn.id,
         'text': text,
+        if (images.isNotEmpty)
+          'images': [
+            for (final image in images)
+              {'mediaType': 'image/png', 'data': base64Encode(image)},
+          ],
         'cwd': session.projectDir,
         'session': session.id,
       });
@@ -124,6 +161,7 @@ class Agent extends ChangeNotifier {
     _sidecar?.kill();
     _sidecar = null;
     _starting = null;
+    _commandsAsked.clear();
   }
 
   @override
@@ -181,6 +219,13 @@ class Agent extends ChangeNotifier {
           _questions = questions;
           _notifyNow();
         }
+      case 'commands':
+        _commandsAsked.remove(message['cwd']);
+        final cwd = message['cwd'];
+        final commands = message['commands'];
+        if (cwd is! String || commands is! List) return;
+        _commands[cwd] = SlashCommand.parseAll(commands);
+        _notifyNow();
       case 'done':
         _ended(turn, null);
       case 'error':
@@ -191,6 +236,7 @@ class Agent extends ChangeNotifier {
   void _exited(String reason) {
     _sidecar = null;
     _starting = null;
+    _commandsAsked.clear();
     // A sidecar that could not start has said why before it stopped.
     _problem ??= 'The sidecar stopped ($reason). Sending starts it again.';
     _ended(_turn, 'The sidecar stopped ($reason)');
