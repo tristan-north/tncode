@@ -274,6 +274,18 @@ void main() {
     expect(call.toolResult, 'hi');
   });
 
+  test('a note that Claude Code writes to Claude is not shown', () {
+    for (final mark in ['isSynthetic', 'isMeta']) {
+      turn.add({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        mark: true,
+        'message': {'role': 'user', 'content': '[Image: original 20x10]'},
+      });
+    }
+    expect(turn.replies, isEmpty);
+  });
+
   test('a call that was not allowed says so, as the SDK tells it', () {
     turn
       ..add(_assistant([_tool('t1', 'Bash', 'echo hi')]))

@@ -130,6 +130,12 @@ class LiveTurn {
         // come whole only, while Claude may be writing.
         if (message['parent_tool_use_id'] == null) _endPartial();
       case 'user':
+        // A note that Claude Code writes to Claude, such as the size of a
+        // picture that a tool gave back, is not something the user said. A
+        // transcript marks it `isMeta` and the SDK `isSynthetic`.
+        if (message['isSynthetic'] == true || message['isMeta'] == true) {
+          break;
+        }
         _conversation.addUser(message);
       case 'system':
         switch (message['subtype']) {

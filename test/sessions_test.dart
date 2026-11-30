@@ -350,6 +350,32 @@ void main() {
       expect(exchanges.single.replies.single.text, 'Hi');
     });
 
+    test('are as many as asked for, not counting bare commands', () async {
+      write('s', [
+        for (var i = 1; i <= 4; i++) ...[
+          _user('Prompt $i'),
+          _assistant([_text('Reply $i')]),
+        ],
+        _user('/clear'),
+        _user('/clear'),
+        _user('Prompt 5'),
+        _assistant([_text('Reply 5')]),
+        _user('/clear'),
+      ]);
+      final store = await load();
+      final recent = await store.recentExchanges(store.sessions.single, 3);
+      expect(
+        [for (final e in recent) e.prompt.text],
+        ['Prompt 3', 'Prompt 4', 'Prompt 5'],
+      );
+      expect(
+        [for (final e in recent) e.replies.single.text],
+        ['Reply 3', 'Reply 4', 'Reply 5'],
+      );
+      final all = await store.recentExchanges(store.sessions.single, 9);
+      expect(all.length, 5);
+    });
+
     test('are the latest ones, and the same until they change', () async {
       final file = write('s', [
         for (var i = 1; i <= 5; i++) ...[

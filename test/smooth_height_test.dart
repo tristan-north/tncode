@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart' show RenderSliver;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tncode/smooth_height.dart';
@@ -138,6 +139,117 @@ void main() {
       await pumpList(tester, last: 400);
       await tester.pumpAndSettle();
       expect(scroll.position.pixels, at);
+    });
+  });
+
+  group('a list around a centre', () {
+    late bool follow;
+    late FollowingScrollController scroll;
+    final history = GlobalKey(), later = GlobalKey(), row = GlobalKey();
+
+    /// A list with rows as high as [above] over its centre, the first of
+    /// them nearest to it, and one as high as [below] under it.
+    Future<void> pumpList(
+      WidgetTester tester, {
+      required List<double> above,
+      double below = 0,
+    }) {
+      return tester.pumpWidget(
+        MaterialApp(
+          home: CustomScrollView(
+            controller: scroll,
+            center: later,
+            anchor: 1,
+            slivers: [
+              SliverList.list(
+                key: history,
+                children: [
+                  for (final (i, height) in above.indexed)
+                    SmoothHeight(
+                      key: i == 0 ? row : null,
+                      onResize: scroll.resized,
+                      child: SizedBox(height: height),
+                    ),
+                ],
+              ),
+              SliverToBoxAdapter(
+                key: later,
+                child: SmoothHeight(child: SizedBox(height: below)),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    double top(WidgetTester tester) => tester.getTopLeft(find.byKey(row)).dy;
+
+    setUp(() {
+      follow = true;
+      scroll = FollowingScrollController(
+        follow: () => follow,
+        historyExtent: () =>
+            (history.currentContext?.findRenderObject() as RenderSliver?)
+                ?.geometry
+                ?.scrollExtent,
+      );
+    });
+
+    testWidgets('opens at its end, and stays there as rows come under it', (
+      tester,
+    ) async {
+      await pumpList(tester, above: [500, 500]);
+      expect(scroll.position.pixels, 0);
+      expect(top(tester), 100);
+      await pumpList(tester, above: [500, 500], below: 300);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(SmoothHeight.duration ~/ 6);
+        expect(scroll.position.pixels, scroll.position.maxScrollExtent);
+      }
+      await tester.pumpAndSettle();
+      expect(scroll.position.pixels, 300);
+    });
+
+    testWidgets('is at the top of the view when it is lower than the view', (
+      tester,
+    ) async {
+      await pumpList(tester, above: [100, 100]);
+      expect(tester.getTopLeft(find.byType(SmoothHeight).at(1)).dy, 0);
+      expect(scroll.position.minScrollExtent, 400);
+      expect(scroll.position.maxScrollExtent, 400);
+      // It grows downwards, and is followed once it is higher than the view.
+      await pumpList(tester, above: [100, 100], below: 300);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.byType(SmoothHeight).at(1)).dy, 0);
+      await pumpList(tester, above: [100, 100], below: 700);
+      await tester.pumpAndSettle();
+      expect(scroll.position.pixels, 700);
+      expect(scroll.position.minScrollExtent, 400);
+    });
+
+    testWidgets('a row over the centre that gets higher keeps its top, when '
+        'the list does not follow its end', (tester) async {
+      await pumpList(tester, above: [500, 500]);
+      follow = false;
+      scroll.jumpTo(-200);
+      await tester.pump();
+      final at = top(tester);
+      await pumpList(tester, above: [800, 500]);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(SmoothHeight.duration ~/ 6);
+        expect(top(tester), moreOrLessEquals(at));
+      }
+      await tester.pumpAndSettle();
+      expect(scroll.position.pixels, moreOrLessEquals(-500));
+    });
+
+    testWidgets('a row over the centre that gets higher keeps its bottom, '
+        'when the list follows its end', (tester) async {
+      await pumpList(tester, above: [500, 500]);
+      await pumpList(tester, above: [800, 500]);
+      await tester.pumpAndSettle();
+      expect(scroll.position.pixels, 0);
+      expect(top(tester), -200);
     });
   });
 }

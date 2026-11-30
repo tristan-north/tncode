@@ -49,8 +49,12 @@ class SessionStore {
   final String? _root;
   final _scanned = <String, ({_Stamp stamp, SessionInfo? info})>{};
 
-  /// The exchanges of the session that was last asked for.
-  ({SessionInfo info, List<Exchange> exchanges})? _parsed;
+  /// The exchanges of the sessions that were last asked for, by path, the
+  /// one asked for longest ago first, so that going back to a session that
+  /// has not changed reads nothing.
+  final _parsed =
+      <String, ({SessionInfo info, int count, List<Exchange> exchanges})>{};
+  static const _parsedCount = 6;
   bool _loaded = false;
 
   /// Every session, most recently active first, as of the last [refresh].
@@ -96,13 +100,20 @@ class SessionStore {
   /// The exchanges of a session that has not changed since the last call are
   /// the same objects as then.
   Future<List<Exchange>> recentExchanges(SessionInfo session, int count) async {
-    var parsed = _parsed;
-    if (parsed == null || !identical(parsed.info, session)) {
-      parsed = (info: session, exchanges: await _runExchanges(session));
-      _parsed = parsed;
+    // A session that has changed has another [SessionInfo].
+    var parsed = _parsed.remove(session.path);
+    if (parsed == null ||
+        !identical(parsed.info, session) ||
+        parsed.count != count) {
+      parsed = (
+        info: session,
+        count: count,
+        exchanges: await _runExchanges(session, count),
+      );
     }
-    final all = parsed.exchanges;
-    return all.sublist(all.length > count ? all.length - count : 0);
+    _parsed[session.path] = parsed;
+    if (_parsed.length > _parsedCount) _parsed.remove(_parsed.keys.first);
+    return parsed.exchanges;
   }
 }
 
@@ -115,8 +126,8 @@ Future<Map<String, _Stamp>> _runStamps(String root) =>
 Future<List<SessionInfo>> _runScan(List<String> paths) =>
     Isolate.run(() => _scanSessions(paths));
 
-Future<List<Exchange>> _runExchanges(SessionInfo session) =>
-    Isolate.run(() => _exchanges(session));
+Future<List<Exchange>> _runExchanges(SessionInfo session, int count) =>
+    Isolate.run(() => _exchanges(session, count));
 
 /// Tells when a transcript may have changed, by watching the projects
 /// directory and each project's directory in it.
@@ -188,36 +199,68 @@ class Exchange {
       !replies.any((e) => e.kind == EntryKind.assistant);
 }
 
-List<Exchange> _exchanges(SessionInfo session) {
-  final exchanges = <Exchange>[];
-  final List<Entry> entries;
+/// The [count] latest exchanges of [session], the oldest first.
+///
+/// A transcript can be many megabytes, most of them pictures that tools
+/// gave back, so it is read from its end and only as far back as it takes.
+List<Exchange> _exchanges(SessionInfo session, int count) {
+  final Uint8List bytes;
   try {
-    entries = _parseConversation(session.path);
+    bytes = File(session.path).readAsBytesSync();
   } on FileSystemException {
-    return exchanges; // Unreadable file: leave it out.
+    return []; // Unreadable file: leave it out.
   }
-  for (final entry in entries) {
-    if (entry.kind == EntryKind.user) {
-      exchanges.add(Exchange(session, entry));
-    } else if (exchanges.isNotEmpty) {
-      exchanges.last.replies.add(entry);
+  // The messages read so far, the latest first, and how many of them are
+  // prompts.
+  final messages = <Map<String, dynamic>>[];
+  var prompts = 0;
+  var end = bytes.length;
+  for (var wanted = count; ;) {
+    while (end > 0 && prompts < wanted) {
+      final start = bytes.lastIndexOf(0x0A, end - 1) + 1;
+      final line = _markedLine(bytes, start, end);
+      end = start - 1;
+      if (line.kinds & (_userLine | _assistantLine) == 0) continue;
+      final json = _decodeLine(bytes, line);
+      if (json == null) continue;
+      if (json['isSidechain'] == true || json['isMeta'] == true) continue;
+      if (json['type'] != 'user' && json['type'] != 'assistant') continue;
+      messages.add(json);
+      if (_isPrompt(json)) prompts++;
     }
+    final conversation = ConversationBuilder();
+    for (final json in messages.reversed) {
+      if (json['type'] == 'user') {
+        conversation.addUser(json);
+      } else {
+        conversation.addAssistant(json);
+      }
+    }
+    final exchanges = <Exchange>[];
+    for (final entry in conversation.entries) {
+      if (entry.kind == EntryKind.user) {
+        exchanges.add(Exchange(session, entry));
+      } else if (exchanges.isNotEmpty) {
+        exchanges.last.replies.add(entry);
+      }
+    }
+    exchanges.removeWhere((e) => e.isBareCommand);
+    if (exchanges.length >= count || end <= 0) {
+      return exchanges.sublist(
+        exchanges.length > count ? exchanges.length - count : 0,
+      );
+    }
+    // Some of the prompts were bare commands: read further back for as
+    // many more.
+    wanted = prompts + count - exchanges.length;
   }
-  return exchanges..removeWhere((e) => e.isBareCommand);
 }
 
-Iterable<String> _lines(String path) {
-  final bytes = File(path).readAsBytesSync();
-  return const LineSplitter().convert(utf8.decode(bytes, allowMalformed: true));
-}
-
-Map<String, dynamic>? _decode(String line) {
-  try {
-    final value = jsonDecode(line);
-    return value is Map<String, dynamic> ? value : null;
-  } on FormatException {
-    return null; // A partially written last line, for example.
-  }
+/// Whether the message [json] starts an exchange.
+bool _isPrompt(Map<String, dynamic> json) {
+  if (json['type'] != 'user') return false;
+  final message = ConversationBuilder()..addUser(json);
+  return message.entries.any((e) => e.kind == EntryKind.user);
 }
 
 // ---------------------------------------------------------------------------
@@ -298,6 +341,16 @@ final _markers = {
 
 /// One line of a transcript that holds at least one of the [_markers].
 typedef _MarkedLine = ({int start, int end, int kinds});
+
+/// The line of [bytes] from [start] to [end], with the kinds of the
+/// [_markers] that it holds.
+_MarkedLine _markedLine(Uint8List bytes, int start, int end) {
+  var kinds = 0;
+  for (var i = start; i < end; i++) {
+    if (bytes[i] == 0x22) kinds |= _markerAt(bytes, i);
+  }
+  return (start: start, end: end, kinds: kinds);
+}
 
 List<_MarkedLine> _markedLines(Uint8List bytes) {
   const newline = 0x0A, quote = 0x22;
@@ -428,24 +481,4 @@ SessionInfo? _scanSession(File file) {
     // (on resume or upgrade, say) without anything having been said.
     lastActivity: lastActivity ?? file.lastModifiedSync(),
   );
-}
-
-// ---------------------------------------------------------------------------
-// Conversation
-
-/// The entries of the transcript at [path], in the order they were written.
-List<Entry> _parseConversation(String path) {
-  final conversation = ConversationBuilder();
-  for (final line in _lines(path)) {
-    final json = _decode(line);
-    if (json == null) continue;
-    if (json['isSidechain'] == true || json['isMeta'] == true) continue;
-    switch (json['type']) {
-      case 'user':
-        conversation.addUser(json);
-      case 'assistant':
-        conversation.addAssistant(json);
-    }
-  }
-  return conversation.entries;
 }

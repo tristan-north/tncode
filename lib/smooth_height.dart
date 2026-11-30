@@ -18,8 +18,13 @@ class SmoothHeight extends StatefulWidget {
     this.fresh = false,
     this.gap = 0,
     this.decoration = const BoxDecoration(),
+    this.onResize,
     required this.child,
   });
+
+  /// Called while the row is laid out with how much higher it is than it
+  /// was when it was last laid out, for every step on the way.
+  final void Function(double delta)? onResize;
 
   static const duration = Duration(milliseconds: 360);
 
@@ -46,11 +51,17 @@ class _SmoothHeightState extends State<SmoothHeight>
           _Chase(
             vsync: this,
             fresh: widget.fresh,
+            onResize: widget.onResize,
             child: SizedBox(height: widget.gap),
           ),
         DecoratedBox(
           decoration: widget.decoration,
-          child: _Chase(vsync: this, fresh: widget.fresh, child: widget.child),
+          child: _Chase(
+            vsync: this,
+            fresh: widget.fresh,
+            onResize: widget.onResize,
+            child: widget.child,
+          ),
         ),
       ],
     );
@@ -64,20 +75,36 @@ class _SmoothHeightState extends State<SmoothHeight>
 /// again while it is on the way, as a message does with every word that
 /// Claude writes, it gives up and takes the new height at once.
 class _Chase extends SingleChildRenderObjectWidget {
-  const _Chase({required this.vsync, required this.fresh, super.child});
+  const _Chase({
+    required this.vsync,
+    required this.fresh,
+    this.onResize,
+    super.child,
+  });
 
   final TickerProvider vsync;
   final bool fresh;
+  final void Function(double delta)? onResize;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderChase(vsync: vsync, fresh: fresh);
+      _RenderChase(vsync: vsync, fresh: fresh)..onResize = onResize;
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderChase renderObject) {
+    renderObject.onResize = onResize;
+  }
 }
 
 class _RenderChase extends RenderProxyBox {
   _RenderChase({required TickerProvider vsync, required this.fresh}) {
     _ticker = vsync.createTicker(_tick);
   }
+
+  void Function(double delta)? onResize;
+
+  /// The height when this was last laid out.
+  double? _laidOut;
 
   /// Whether the first height is nothing, and not the child's.
   final bool fresh;
@@ -125,6 +152,11 @@ class _RenderChase extends RenderProxyBox {
       _ticker.start();
     }
     size = constraints.constrain(Size(child.size.width, height));
+    final before = _laidOut;
+    _laidOut = size.height;
+    if (before != null && before != size.height) {
+      onResize?.call(size.height - before);
+    }
   }
 
   @override
@@ -151,14 +183,47 @@ class _RenderChase extends RenderProxyBox {
   }
 }
 
-/// The controller of a list that stays at its end while what is in it
-/// grows, for as long as [follow] says so. The list is put at its new end
-/// while it is laid out, in the frame that it grows in: put there after the
-/// frame, it would be seen to fall behind and catch up.
+/// The controller of the list of a conversation, which is a scroll view
+/// around a centre: the rows that were there when the conversation was
+/// opened are above it and grow upwards from it, and those that have come
+/// since are below it. At 0 the centre is at the bottom of the view.
+///
+/// - The list stays at its end while what is in it grows, for as long as
+///   [follow] says so. It is put at its new end while it is laid out, in
+///   the frame that it grows in: put there after the frame, it would be
+///   seen to fall behind and catch up.
+/// - A conversation that is lower than the view is at the top of it, given
+///   [historyExtent], the height of what is above the centre.
+/// - A row above the centre that gets higher keeps its bottom where it
+///   was. When it tells of that with [resized], and the list is not
+///   following its end, the list moves so that the row keeps its top
+///   where it was, as a row below the centre does.
 class FollowingScrollController extends ScrollController {
-  FollowingScrollController({required this.follow});
+  FollowingScrollController({required this.follow, this.historyExtent});
 
   final bool Function() follow;
+  final double? Function()? historyExtent;
+
+  /// Tells that a row above the centre is [delta] higher than it was. To
+  /// be called while the row is laid out.
+  void resized(double delta) {
+    for (final position in positions) {
+      (position as _FollowingPosition)._resized += delta;
+    }
+  }
+
+  // When one list takes the place of another, the new one is made before
+  // the old one is gone. The controller is only ever of the new one.
+  @override
+  void attach(ScrollPosition position) {
+    positions.toList().forEach(super.detach);
+    super.attach(position);
+  }
+
+  @override
+  void detach(ScrollPosition position) {
+    if (positions.contains(position)) super.detach(position);
+  }
 
   @override
   ScrollPosition createScrollPosition(
@@ -174,6 +239,7 @@ class FollowingScrollController extends ScrollController {
       keepScrollOffset: keepScrollOffset,
       debugLabel: debugLabel,
       follow: follow,
+      historyExtent: historyExtent,
     );
   }
 }
@@ -187,9 +253,15 @@ class _FollowingPosition extends ScrollPositionWithSingleContext {
     super.keepScrollOffset,
     super.debugLabel,
     required this.follow,
+    required this.historyExtent,
   });
 
   final bool Function() follow;
+  final double? Function()? historyExtent;
+
+  /// How much higher the rows above the centre have got since the list was
+  /// last put where it is.
+  double _resized = 0;
 
   /// How often the list has been put at its end while it was laid out this
   /// time. The end of a list is a guess until the rows there are laid out,
@@ -198,15 +270,32 @@ class _FollowingPosition extends ScrollPositionWithSingleContext {
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
-    if (hasPixels &&
-        maxScrollExtent > pixels + 0.01 &&
-        _moves < 4 &&
-        follow()) {
-      if (_moves++ == 0) Future.microtask(() => _moves = 0);
-      correctPixels(maxScrollExtent);
-      super.applyContentDimensions(minScrollExtent, maxScrollExtent);
-      // Has the list laid out again, where it now is.
-      return false;
+    // The view cannot show less than the top of what is above the centre,
+    // which is further down than 0 when that is lower than the view.
+    final history = historyExtent?.call();
+    if (history != null && history < viewportDimension) {
+      minScrollExtent = viewportDimension - history;
+      maxScrollExtent = max(maxScrollExtent, minScrollExtent);
+    }
+    final resized = _resized;
+    _resized = 0;
+    if (hasPixels) {
+      var to = pixels;
+      if (follow()) {
+        if (maxScrollExtent > pixels + 0.01 && _moves < 4) {
+          if (_moves++ == 0) Future.microtask(() => _moves = 0);
+          to = maxScrollExtent;
+        }
+      } else {
+        to -= resized;
+      }
+      to = to.clamp(minScrollExtent, maxScrollExtent);
+      if ((to - pixels).abs() > 0.01) {
+        correctPixels(to);
+        super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+        // Has the list laid out again, where it now is.
+        return false;
+      }
     }
     return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
   }

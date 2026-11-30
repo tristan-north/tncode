@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/rendering.dart' show RenderSliver;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -54,8 +55,43 @@ class _HomePageState extends State<HomePage> {
   final _noteFocus = FocusNode();
 
   late final _scroll = FollowingScrollController(
-    follow: () => _follow && _atLatest,
+    follow: () => _opening || (_follow && _atLatest),
+    historyExtent: _measureHistory,
   );
+
+  /// True from when a conversation is put on the page until its list has
+  /// settled at its end: the list is put there while it is first laid out,
+  /// so the conversation is not seen anywhere else first.
+  bool _opening = false;
+
+  /// What the list knows the rows by that were there when the conversation
+  /// was put on the page. The list is built from its end: these rows grow
+  /// upwards from the bottom of the view, so that only the last of them
+  /// are made, and the rows that come later grow downwards from there, so
+  /// that no row changes its place in the list when they do.
+  Set<String> _historyKeys = const {};
+  final _historyKey = GlobalKey();
+  final _laterKey = GlobalKey();
+
+  /// How high the rows above the centre of the list are, with the room
+  /// over them. The list does not know when they are all out of sight, so
+  /// this is what it last knew.
+  double? _historyExtent;
+
+  double? _measureHistory() {
+    final sliver = _historyKey.currentContext?.findRenderObject();
+    final geometry = sliver is RenderSliver ? sliver.geometry : null;
+    if (geometry != null && geometry.cacheExtent > 0) {
+      _historyExtent = geometry.scrollExtent;
+    }
+    return _historyExtent;
+  }
+
+  /// Counts the conversations put on the page. Each has a list of its own.
+  int _opened = 0;
+
+  /// The search that the rows shown are of.
+  String _query = '';
 
   /// Whether the row of the lights that show that Claude is at work was
   /// there when the page was last built.
@@ -122,7 +158,29 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-  void _changed() => setState(() {});
+  void _changed() {
+    // Other rows match another search: they are shown from their end.
+    if (_controller.query != _query) {
+      _query = _controller.query;
+      _open();
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await _scrollToBottom();
+        _opening = false;
+      });
+    }
+    setState(() {});
+  }
+
+  /// Has the rows that are now to be shown put on the page as a
+  /// conversation that is opened, at its end.
+  void _open() {
+    _historyKeys = {
+      for (final row in _controller.rows) _rowKeys[_rowId(row)] ?? _rowId(row),
+    };
+    _opened++;
+    _historyExtent = null;
+    _opening = _follow = true;
+  }
 
   /// Called before the page is built with what was loaded, so the view is
   /// still where it was.
@@ -165,13 +223,20 @@ class _HomePageState extends State<HomePage> {
             (_follow ||
                 _scroll.position.pixels >= _scroll.position.maxScrollExtent),
     };
-    if (kind == Loaded.switched) setState(() => _atLatest = false);
-    // On the first load, and when another session is opened, the list
-    // stays hidden until it has settled at its end, so it does not flash
-    // its first messages.
+    if (kind != Loaded.updated) {
+      _open();
+      _opening = _follow = follow;
+    }
+    // On the first load the list stays hidden until it has settled, so a
+    // list that is to open at its top does not flash its end.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (follow) await _scrollToBottom();
+      if (follow) {
+        await _scrollToBottom();
+      } else if (first) {
+        await _scrollToTop();
+      }
       if (kind == Loaded.updated) return;
+      _opening = false;
       if (mounted) setState(() => _atLatest = true);
       if (first) options.settled();
     });
@@ -219,19 +284,19 @@ class _HomePageState extends State<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
-  void _scrollToTop() {
-    if (_scroll.hasClients) _scroll.jumpTo(0);
-  }
+  Future<void> _scrollToTop() => _scrollTo((p) => p.minScrollExtent);
 
-  /// The list only knows the height of rows it has built, so the far end is
+  Future<void> _scrollToBottom() => _scrollTo((p) => p.maxScrollExtent);
+
+  /// The list only knows the height of rows it has built, so a far end is
   /// an estimate, which can fall short of or overshoot the real end and is
   /// corrected once the rows there are built: jump until it settles.
-  Future<void> _scrollToBottom() async {
+  Future<void> _scrollTo(double Function(ScrollPosition) end) async {
     for (var i = 0; i < 20; i++) {
       if (!mounted || !_scroll.hasClients) return;
       final position = _scroll.position;
-      if (i > 0 && position.pixels == position.maxScrollExtent) return;
-      _scroll.jumpTo(position.maxScrollExtent);
+      if (i > 0 && position.pixels == end(position)) return;
+      _scroll.jumpTo(end(position));
       await WidgetsBinding.instance.endOfFrame;
     }
   }
@@ -509,63 +574,91 @@ class _HomePageState extends State<HomePage> {
         DateTime.now().difference(_freshSince) < SmoothHeight.duration * 3
         ? _freshIds
         : const <String>{};
+    String keyOf(Object row) {
+      final id = identical(row, _workingRow) ? 'working' : _rowId(row);
+      return _rowKeys[id] ?? id;
+    }
+
+    // The rows up to the last one that was there when the conversation was
+    // opened are above the centre of the list, the rest below it.
+    var later = 0;
+    for (final (i, row) in items.indexed) {
+      if (_historyKeys.contains(keyOf(row))) later = i + 1;
+    }
+
+    Widget buildRow(BuildContext context, int i) {
+      final row = items[i];
+      final heading = row is Exchange;
+      final working = identical(row, _workingRow);
+      final last = i + 1 == items.length || items[i + 1] is Exchange;
+      // An exchange is drawn as one panel, which is made of its rows: the
+      // heading rounds the top corners and the last entry the bottom ones.
+      const radius = Radius.circular(10);
+      final content = Padding(
+        padding: EdgeInsets.fromLTRB(14, heading ? 12 : 0, 14, last ? 10 : 0),
+        child: heading
+            ? ExchangeHeading(row)
+            : working
+            ? (atWork
+                  ? const WorkingIndicator()
+                  : const SizedBox(width: double.infinity))
+            : _buildEntry(row as Entry),
+      );
+      // The list would hand a row what the row before it at its place had
+      // kept, were they not told apart: a row that came above the lights
+      // would not be new to it.
+      return Center(
+        key: ValueKey(keyOf(row)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 960),
+          child: SmoothHeight(
+            fresh: working ? workingFresh : fresh.contains(_rowId(row)),
+            gap: heading && i > 0 ? 22 : 0,
+            // A row above the centre that is opened keeps its top where it
+            // is, as one below the centre does.
+            onResize: i < later ? _scroll.resized : null,
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainer,
+              borderRadius: BorderRadius.vertical(
+                top: heading ? radius : Radius.zero,
+                bottom: last ? radius : Radius.zero,
+              ),
+            ),
+            child: content,
+          ),
+        ),
+      );
+    }
+
     return Opacity(
       opacity: _atLatest ? 1 : 0,
       child: AnnotationLayer(
         board: _annotations,
         scroll: _scroll,
         child: SelectionArea(
-          child: ListView.builder(
+          child: CustomScrollView(
+            key: ValueKey(_opened),
             controller: _scroll,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-            itemCount: items.length,
-            itemBuilder: (context, i) {
-              final row = items[i];
-              final heading = row is Exchange;
-              final working = identical(row, _workingRow);
-              final last = i + 1 == items.length || items[i + 1] is Exchange;
-              // An exchange is drawn as one panel, which is made of its
-              // rows: the heading rounds the top corners and the last
-              // entry the bottom ones.
-              const radius = Radius.circular(10);
-              final content = Padding(
-                padding: EdgeInsets.fromLTRB(
-                  14,
-                  heading ? 12 : 0,
-                  14,
-                  last ? 10 : 0,
+            center: _laterKey,
+            anchor: 1,
+            slivers: [
+              SliverPadding(
+                key: _historyKey,
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+                sliver: SliverList.builder(
+                  itemCount: later,
+                  itemBuilder: (context, i) => buildRow(context, later - 1 - i),
                 ),
-                child: heading
-                    ? ExchangeHeading(row)
-                    : working
-                    ? (atWork
-                          ? const WorkingIndicator()
-                          : const SizedBox(width: double.infinity))
-                    : _buildEntry(row as Entry),
-              );
-              // The list would hand a row what the row before it at its
-              // place had kept, were they not told apart: a row that came
-              // above the lights would not be new to it.
-              final id = working ? 'working' : _rowId(row);
-              return Center(
-                key: ValueKey(_rowKeys[id] ?? id),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 960),
-                  child: SmoothHeight(
-                    fresh: working ? workingFresh : fresh.contains(id),
-                    gap: heading && i > 0 ? 22 : 0,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceContainer,
-                      borderRadius: BorderRadius.vertical(
-                        top: heading ? radius : Radius.zero,
-                        bottom: last ? radius : Radius.zero,
-                      ),
-                    ),
-                    child: content,
-                  ),
+              ),
+              SliverPadding(
+                key: _laterKey,
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                sliver: SliverList.builder(
+                  itemCount: items.length - later,
+                  itemBuilder: (context, i) => buildRow(context, later + i),
                 ),
-              );
-            },
+              ),
+            ],
           ),
         ),
       ),
