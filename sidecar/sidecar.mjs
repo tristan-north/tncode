@@ -5,7 +5,7 @@
 // Each line of stdin and of stdout is one JSON object. Logs go to stderr.
 //
 // From the app:
-//   {type: "send", prompt, text, images, cwd, session}
+//   {type: "send", prompt, text, images, cwd, session, resumeAt}
 //       Send `text` as the next prompt of the session with id `session`, or
 //       of a new session when it is null, with `cwd` as the working
 //       directory. `images`, which may be left out, are sent with it: each
@@ -14,6 +14,9 @@
 //       `prompt` is a UUID that the app makes up. It becomes the
 //       id of the prompt's message in the transcript of the session, and it
 //       comes back on what follows.
+//       `resumeAt`, which may be left out, is the id of a line in the
+//       transcript of the session. The conversation then goes on from that
+//       line, and what came after it is left behind: a rewind.
 //   {type: "reply", request, result}
 //       The answer to an "ask": a PermissionResult of the SDK.
 //   {type: "commands", cwd}
@@ -164,7 +167,7 @@ async function mcpServersConnected(running) {
   }
 }
 
-async function send({ prompt, text, images = [], cwd, session }) {
+async function send({ prompt, text, images = [], cwd, session, resumeAt }) {
   // The text comes first, where the app expects it to be.
   const content =
     images.length === 0
@@ -209,6 +212,7 @@ async function send({ prompt, text, images = [], cwd, session }) {
       options: {
         cwd,
         resume: session ?? undefined,
+        resumeSessionAt: resumeAt ?? undefined,
         pathToClaudeCodeExecutable: claude,
         permissionMode: 'auto',
         systemPrompt: { type: 'preset', preset: 'claude_code' },

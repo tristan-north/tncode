@@ -9,6 +9,9 @@ import 'commands.dart';
 import 'conversation.dart';
 import 'live_turn.dart';
 import 'question_panel.dart';
+import 'rewind.dart';
+import 'rewind_panel.dart';
+import 'sessions.dart';
 import 'theme.dart';
 
 /// The box at the bottom of the page that a prompt to Claude is typed in.
@@ -28,6 +31,10 @@ import 'theme.dart';
 /// to the prompt. The images that are attached are shown over the box, each
 /// with a button that takes it off, as Backspace in an empty box does for
 /// the last. They are sent with what is typed, or by themselves.
+///
+/// `/rewind` is not sent to Claude: it is done here, in a panel that takes
+/// the place of the box, as Claude's questions do. Escape pressed twice
+/// empties the box, and in an empty box opens that panel.
 class Composer extends StatefulWidget {
   const Composer({
     super.key,
@@ -36,6 +43,7 @@ class Composer extends StatefulWidget {
     required this.projectDir,
     required this.canSend,
     required this.onSend,
+    this.rewinder,
   });
 
   final Agent agent;
@@ -53,6 +61,15 @@ class Composer extends StatefulWidget {
   /// Called with what was typed and the images that were attached, as PNG
   /// files.
   final void Function(String text, List<Uint8List> images) onSend;
+
+  /// What `/rewind` is done with. Without it, the command is not offered.
+  final Rewinder? rewinder;
+
+  /// The command that rewinds, which Claude Code does not have for the SDK.
+  static const rewindCommand = SlashCommand(
+    name: 'rewind',
+    description: 'Rewind the conversation to before an earlier prompt',
+  );
 
   /// The channel of the app's runner that gives the image on the clipboard.
   static const clipboard = MethodChannel('tncode/clipboard');
@@ -89,6 +106,8 @@ class _ComposerState extends State<Composer> {
     }
     // The start of a command that is in the box is now of another project.
     if (old.projectDir != widget.projectDir && _query != null) _loadCommands();
+    // A rewind is of the session that it was asked for in.
+    if (old.session != widget.session) _rewinding = false;
   }
 
   @override
@@ -126,7 +145,33 @@ class _ComposerState extends State<Composer> {
   List<SlashCommand> get _offered {
     final query = _query;
     if (query == null || _menuClosed) return const [];
-    return matchingCommands(widget.agent.commandsFor(widget.projectDir), query);
+    final commands = widget.agent.commandsFor(widget.projectDir);
+    return matchingCommands([
+      ...commands,
+      if (widget.rewinder != null &&
+          !commands.any((c) => c.name == Composer.rewindCommand.name))
+        Composer.rewindCommand,
+    ], query);
+  }
+
+  /// Whether the panel of `/rewind` is in the place of the box.
+  bool _rewinding = false;
+
+  /// Closes the panel of `/rewind`. When the conversation was rewound to
+  /// before [point], its prompt is put in the box, to be changed and sent
+  /// again.
+  void _rewound(RewindPoint? point) {
+    setState(() => _rewinding = false);
+    if (point != null) {
+      _field.value = TextEditingValue(
+        text: point.text,
+        selection: TextSelection.collapsed(offset: point.text.length),
+      );
+    }
+    // The box that comes back is a new one.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focus.requestFocus();
+    });
   }
 
   void _agentChanged() => setState(() {});
@@ -176,10 +221,45 @@ class _ComposerState extends State<Composer> {
     }
   }
 
+  /// Within how long of the first Escape the second is one of a pair.
+  static const _escapePair = Duration(milliseconds: 800);
+
+  /// When Escape was last pressed in the box by itself.
+  DateTime? _escaped;
+
+  /// Escape pressed twice empties the box, and in an empty box rewinds, as
+  /// in Claude Code. The first of the two is left to whatever else acts on
+  /// Escape.
+  KeyEventResult _escape(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape) {
+      return KeyEventResult.ignored;
+    }
+    final now = DateTime.now();
+    final before = _escaped;
+    if (before == null || now.difference(before) > _escapePair) {
+      _escaped = now;
+      return KeyEventResult.ignored;
+    }
+    _escaped = null;
+    if (_field.text.isNotEmpty || _images.isNotEmpty) {
+      _field.clear();
+      setState(() => _images = const []);
+    } else if (widget.rewinder != null && widget.canSend) {
+      setState(() => _rewinding = true);
+    }
+    return KeyEventResult.handled;
+  }
+
   void _send() {
     final text = _field.text.trim();
     // Enter in an empty box does not send the suggestion.
     if (text.isEmpty && _images.isEmpty || !widget.canSend) return;
+    if (widget.rewinder != null && text == '/${Composer.rewindCommand.name}') {
+      _field.clear();
+      setState(() => _rewinding = true);
+      return;
+    }
     widget.onSend(text, [for (final image in _images) image.bytes]);
     _field.clear();
     setState(() => _images = const []);
@@ -293,6 +373,8 @@ class _ComposerState extends State<Composer> {
                             agent.answer(widget.session, answers),
                         onDismiss: () => agent.dismissQuestions(widget.session),
                       )
+                    else if (_rewinding && widget.rewinder != null)
+                      RewindPanel(rewinder: widget.rewinder!, onDone: _rewound)
                     else
                       _buildField(suggestion, empty),
                     if (turn != null)
@@ -317,74 +399,82 @@ class _ComposerState extends State<Composer> {
       key: _fieldKey,
       // These are found before the keys reach the box, or the page,
       // which would move the keyboard to the next control for Tab.
-      child: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.enter): _enter,
-          const SingleActivator(LogicalKeyboardKey.numpadEnter): _enter,
-          if (offered.isNotEmpty) ...{
-            const SingleActivator(LogicalKeyboardKey.arrowDown): () => _pick(1),
-            const SingleActivator(LogicalKeyboardKey.arrowUp): () => _pick(-1),
-            const SingleActivator(LogicalKeyboardKey.tab): _completePicked,
-            const SingleActivator(LogicalKeyboardKey.escape): () =>
-                setState(() => _menuClosed = true),
+      // An Escape that closes the menu does not come this far.
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: _escape,
+        child: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.enter): _enter,
+            const SingleActivator(LogicalKeyboardKey.numpadEnter): _enter,
+            if (offered.isNotEmpty) ...{
+              const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                  _pick(1),
+              const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                  _pick(-1),
+              const SingleActivator(LogicalKeyboardKey.tab): _completePicked,
+              const SingleActivator(LogicalKeyboardKey.escape): () =>
+                  setState(() => _menuClosed = true),
+            },
+            if (empty && _images.isNotEmpty)
+              const SingleActivator(LogicalKeyboardKey.backspace): () =>
+                  _detach(_images.last),
+            if (empty && suggestion != null) ...{
+              const SingleActivator(LogicalKeyboardKey.tab): _takeSuggestion,
+              const SingleActivator(LogicalKeyboardKey.arrowRight):
+                  _takeSuggestion,
+            },
           },
-          if (empty && _images.isNotEmpty)
-            const SingleActivator(LogicalKeyboardKey.backspace): () =>
-                _detach(_images.last),
-          if (empty && suggestion != null) ...{
-            const SingleActivator(LogicalKeyboardKey.tab): _takeSuggestion,
-            const SingleActivator(LogicalKeyboardKey.arrowRight):
-                _takeSuggestion,
-          },
-        },
-        // The menu is as wide as the box, and stands on it.
-        child: LayoutBuilder(
-          builder: (context, box) => OverlayPortal(
-            controller: _menu,
-            overlayChildBuilder: (context) => offered.isEmpty
-                ? const SizedBox.shrink()
-                : CompositedTransformFollower(
-                    link: _fieldLink,
-                    showWhenUnlinked: false,
-                    targetAnchor: Alignment.topLeft,
-                    followerAnchor: Alignment.bottomLeft,
-                    offset: const Offset(0, -4),
-                    child: Align(
-                      alignment: Alignment.bottomLeft,
-                      child: SizedBox(
-                        width: box.maxWidth,
-                        // A click in the menu is not one outside the
-                        // box, which would take the keyboard from it.
-                        child: TextFieldTapRegion(
-                          child: CommandMenu(
-                            commands: offered,
-                            selected: _picked,
-                            onPick: _complete,
+          // The menu is as wide as the box, and stands on it.
+          child: LayoutBuilder(
+            builder: (context, box) => OverlayPortal(
+              controller: _menu,
+              overlayChildBuilder: (context) => offered.isEmpty
+                  ? const SizedBox.shrink()
+                  : CompositedTransformFollower(
+                      link: _fieldLink,
+                      showWhenUnlinked: false,
+                      targetAnchor: Alignment.topLeft,
+                      followerAnchor: Alignment.bottomLeft,
+                      offset: const Offset(0, -4),
+                      child: Align(
+                        alignment: Alignment.bottomLeft,
+                        child: SizedBox(
+                          width: box.maxWidth,
+                          // A click in the menu is not one outside the
+                          // box, which would take the keyboard from it.
+                          child: TextFieldTapRegion(
+                            child: CommandMenu(
+                              commands: offered,
+                              selected: _picked,
+                              onPick: _complete,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-            child: CompositedTransformTarget(
-              link: _fieldLink,
-              // A paste in the box is done here, for it to take images.
-              child: Actions(
-                actions: {
-                  PasteTextIntent: CallbackAction<PasteTextIntent>(
-                    onInvoke: (_) => _paste(),
-                  ),
-                },
-                child: TextField(
-                  controller: _field,
-                  focusNode: _focus,
-                  minLines: 1,
-                  maxLines: 8,
-                  style: const TextStyle(fontSize: 14, height: 1.4),
-                  decoration: InputDecoration(
-                    hintText: suggestion ?? 'Message Claude',
-                    hintMaxLines: 1,
-                    isDense: true,
-                    border: const OutlineInputBorder(),
+              child: CompositedTransformTarget(
+                link: _fieldLink,
+                // A paste in the box is done here, for it to take images.
+                child: Actions(
+                  actions: {
+                    PasteTextIntent: CallbackAction<PasteTextIntent>(
+                      onInvoke: (_) => _paste(),
+                    ),
+                  },
+                  child: TextField(
+                    controller: _field,
+                    focusNode: _focus,
+                    minLines: 1,
+                    maxLines: 8,
+                    style: const TextStyle(fontSize: 14, height: 1.4),
+                    decoration: InputDecoration(
+                      hintText: suggestion ?? 'Message Claude',
+                      hintMaxLines: 1,
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                    ),
                   ),
                 ),
               ),

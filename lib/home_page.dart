@@ -360,6 +360,7 @@ class _HomePageState extends State<HomePage> {
                               projectDir: project,
                               canSend: _controller.canSend,
                               onSend: _send,
+                              rewinder: _controller,
                             ),
                         ],
                       ),

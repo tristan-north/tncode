@@ -8,6 +8,8 @@ import 'package:tncode/agent.dart';
 import 'package:tncode/command_menu.dart';
 import 'package:tncode/composer.dart';
 import 'package:tncode/question_panel.dart';
+import 'package:tncode/rewind.dart';
+import 'package:tncode/rewind_panel.dart';
 import 'package:tncode/sessions.dart';
 
 import 'agent_test.dart' show FakeSidecar;
@@ -24,9 +26,11 @@ void main() {
   late FakeSidecar sidecar;
   late List<String> sent;
   late List<Uint8List> sentImages;
+  late _FakeRewinder rewinder;
 
   /// Shows the box.
   Future<void> open(WidgetTester tester) async {
+    rewinder = _FakeRewinder();
     agent = Agent(
       start: ({required onMessage, required onExit}) async =>
           sidecar = FakeSidecar(onMessage, onExit),
@@ -48,6 +52,7 @@ void main() {
                   sent.add(text);
                   sentImages = images;
                 },
+                rewinder: rewinder,
               ),
             ],
           ),
@@ -277,4 +282,140 @@ void main() {
       expect(text(tester), '');
     });
   });
+
+  group('/rewind', () {
+    Future<void> rewind(WidgetTester tester) async {
+      await open(tester);
+      await tester.enterText(find.byType(TextField), '/rewind');
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('is offered, and is not sent to Claude', (tester) async {
+      await type(tester, '/re');
+      expect(find.text('/rewind'), findsOneWidget);
+      expect(find.text('Review'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), '/rewind');
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(sent, isEmpty);
+      expect(find.byType(RewindPanel), findsOneWidget);
+      expect(find.text('Second prompt'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(RewindPanel), findsNothing);
+      expect(text(tester), '');
+    });
+
+    testWidgets('rewinds to before the prompt that is picked', (tester) async {
+      await rewind(tester);
+      // The latest prompt is picked: go to the one before.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(rewinder.done, ['u1']);
+      expect(find.byType(RewindPanel), findsNothing);
+      // The prompt is in the box, to be sent again.
+      expect(text(tester), 'First prompt');
+      expect(sent, isEmpty);
+    });
+
+    testWidgets('is picked in with J and K too', (tester) async {
+      await rewind(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(rewinder.done, ['u1']);
+    });
+
+    testWidgets('says why it could not be done', (tester) async {
+      await rewind(tester);
+      rewinder.problem = 'Claude is at work';
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('Claude is at work'), findsOneWidget);
+      expect(find.byType(RewindPanel), findsOneWidget);
+      expect(rewinder.done, isEmpty);
+    });
+  });
+
+  group('Escape pressed twice', () {
+    testWidgets('empties the box', (tester) async {
+      await open(tester);
+      await tester.enterText(find.byType(TextField), 'Not this');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(text(tester), 'Not this');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(text(tester), '');
+      expect(find.byType(RewindPanel), findsNothing);
+    });
+
+    testWidgets('in an empty box opens the panel of /rewind', (tester) async {
+      await open(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.byType(RewindPanel), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(RewindPanel), findsOneWidget);
+    });
+
+    testWidgets('does nothing when the two are far apart', (tester) async {
+      await open(tester);
+      await tester.enterText(find.byType(TextField), 'Keep this');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 900)),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(text(tester), 'Keep this');
+    });
+
+    testWidgets('closes the menu of commands with the first', (tester) async {
+      await type(tester, '/c');
+      expect(find.byType(CommandMenu), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.byType(CommandMenu), findsNothing);
+      expect(text(tester), '/c');
+    });
+  });
+}
+
+class _FakeRewinder implements Rewinder {
+  /// The prompts that were rewound to.
+  final done = <String>[];
+  String? problem;
+
+  @override
+  Future<List<RewindPoint>> rewindPoints() async => [
+    RewindPoint(
+      id: 'u1',
+      parent: 'p0',
+      text: 'First prompt',
+      time: DateTime(2026),
+    ),
+    RewindPoint(
+      id: 'u2',
+      parent: 'p1',
+      text: 'Second prompt',
+      time: DateTime(2026),
+    ),
+  ];
+
+  @override
+  String? rewind(RewindPoint point) {
+    if (problem != null) return problem;
+    done.add(point.id);
+    return null;
+  }
 }

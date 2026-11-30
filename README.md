@@ -53,6 +53,11 @@ of one project work on the same files.
   closes the menu. Enter sends a command whose name is typed in full. The
   commands are asked of a Claude Code that is started in the project for it
   and is given no prompt.
+- `/rewind` is not sent to Claude. It lists the prompts of the session, and
+  rewinds the conversation to before the one that is picked, as it does in
+  Claude Code. See [Rewinding](#rewinding).
+- Escape pressed twice, within a second or so, empties the box, and in an
+  empty box does what `/rewind` does.
 - Ctrl+V, when the clipboard holds an image and no text, attaches the image
   to the prompt. The images attached are shown over the box, each with a
   button that takes it off, and Backspace in an empty box takes off the
@@ -82,6 +87,30 @@ same id in both, and each entry is named by the id of its message, so an
 entry is shown once, and keeps its name, and with it its comments and
 whether it is open, when the transcript comes to hold it. The app makes up
 the id of the prompt's own message and gives it to the SDK.
+
+## Rewinding
+
+`/rewind`, or Escape pressed twice in an empty box, opens a panel in the
+place of the box. Up and Down, or J and K, pick a prompt, Enter rewinds to before it, and
+Escape closes the panel.
+
+The prompt and everything after it leave the page, and its text is put in
+the box to be changed and sent again. Claude knows nothing of what was left
+behind when the next prompt is sent. No session is made for it: the next
+prompt is written to the same transcript, as following the line before the
+prompt rewound to (the SDK's `resumeSessionAt`), so the file branches
+there, as it does when Claude Code rewinds, and keeps what was left behind.
+Until that prompt is sent nothing is written, so a rewind that is not
+followed by a prompt is forgotten when the app is closed.
+
+The files are left as they are: only the conversation is rewound. It cannot
+be rewound to before the prompt that a session starts with, since there is
+no line to go on from.
+
+A transcript that was rewound, here or in Claude Code, is read without the
+prompts that were left behind: a line that follows an older line than the
+one before it, with a prompt between the two, leaves what is between them
+out.
 
 ## The status bar
 
@@ -131,6 +160,7 @@ experimental, so a later SDK may need the sidecar changed.
 | `lib/git.dart` | The branch that is checked out, and checking out another |
 | `lib/usage.dart` | How much of the context and of the plan is used, as the SDK says it |
 | `lib/commands.dart`, `lib/command_menu.dart` | The slash commands, and the menu that completes one |
+| `lib/rewind.dart`, `lib/rewind_panel.dart` | Rewinding a session, and the panel of `/rewind` |
 | `lib/questions.dart`, `lib/question_panel.dart` | The questions Claude asks, and answering them |
 | `lib/session_controller.dart` | Which session is open and what of it is shown |
 | `lib/home_page.dart` | The page: top bar, search, the list of exchanges |

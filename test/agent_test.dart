@@ -499,4 +499,64 @@ void main() {
     sidecar.say({'type': 'commands', 'cwd': dir, 'commands': null});
     expect(agent.commandsFor(dir).single.name, 'clear');
   });
+
+  group('a rewind', () {
+    final point = RewindPoint(
+      id: 'u2',
+      parent: 's1',
+      text: 'Two',
+      time: DateTime(2026, 1, 1, 12),
+    );
+
+    test('of the conversation is sent with the next prompt', () async {
+      await agent.send(_session, 'Two');
+      final sidecar = sidecars.single;
+      sidecar.message({'type': 'system', 'subtype': 'init'});
+      sidecar.message(_result);
+      sidecar.about('done');
+
+      expect(agent.rewindConversation(_session, point), isTrue);
+      // The prompts from that one until now are left behind, the turn that
+      // was sent from here among them.
+      expect(agent.turnFor(_session.path), isNull);
+      expect(agent.leftBehind(_session.path, point.time), isTrue);
+      expect(
+        agent.leftBehind(_session.path, DateTime(2026, 1, 1, 11)),
+        isFalse,
+      );
+      expect(
+        agent.leftBehind(
+          _session.path,
+          DateTime.now().add(const Duration(seconds: 1)),
+        ),
+        isFalse,
+      );
+      expect(agent.leftBehind('/sessions/other.jsonl', point.time), isFalse);
+
+      await agent.send(_session, 'Two, again');
+      expect(sidecar.sent.last['resumeAt'], 's1');
+      // Until Claude Code has started there, a prompt goes on from there.
+      sidecar.about('error', {'message': 'Could not start'});
+      await agent.send(_session, 'Two, once more');
+      expect(sidecar.sent.last['resumeAt'], 's1');
+      sidecar.message({'type': 'system', 'subtype': 'init'});
+      sidecar.message(_result);
+      sidecar.about('done');
+      await agent.send(_session, 'Three');
+      expect(sidecar.sent.last.containsKey('resumeAt'), isFalse);
+    });
+
+    test('is not made while Claude is at work, or to before nothing', () async {
+      final first = RewindPoint(
+        id: 'u1',
+        parent: null,
+        text: 'One',
+        time: point.time,
+      );
+      expect(agent.rewindConversation(_session, first), isFalse);
+      await agent.send(_session, 'Hello');
+      expect(agent.rewindConversation(_session, point), isFalse);
+      expect(agent.leftBehind(_session.path, point.time), isFalse);
+    });
+  });
 }

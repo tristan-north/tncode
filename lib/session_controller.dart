@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'agent.dart';
 import 'conversation.dart';
 import 'paths.dart';
+import 'rewind.dart';
 import 'sessions.dart';
 
 /// How many prompts, with their replies, the page shows.
@@ -29,7 +30,7 @@ enum Loaded {
 /// Which session is open and what of it the page shows. It reads the
 /// sessions when it is made and again whenever a transcript changes, and
 /// shows the turn of [agent] as it comes.
-class SessionController extends ChangeNotifier {
+class SessionController extends ChangeNotifier implements Rewinder {
   /// Reads the transcripts under [root], which is [claudeProjectsDir] unless
   /// another directory is given.
   SessionController({
@@ -181,6 +182,30 @@ class SessionController extends ChangeNotifier {
 
   /// The session that is shown.
   SessionInfo? get sessionInfo => _shownInfo;
+
+  @override
+  Future<List<RewindPoint>> rewindPoints() async {
+    final session = _shownInfo;
+    if (session == null) return const [];
+    final points = await _store.rewindPoints(session);
+    return [
+      for (final point in points)
+        if (!(agent?.leftBehind(session.path, point.time) ?? false)) point,
+    ];
+  }
+
+  @override
+  String? rewind(RewindPoint point) {
+    final session = _shownInfo;
+    final agent = this.agent;
+    if (session == null || agent == null) return 'No session is shown';
+    if (!canSend) return 'Claude is at work in this session';
+    if (!agent.rewindConversation(session, point)) {
+      return 'The conversation cannot be rewound to before the prompt that '
+          'it starts with';
+    }
+    return null;
+  }
 
   /// How long a session that is being written to goes before it is asked
   /// again how full its context is. Claude Code is started for each asking.
@@ -337,7 +362,13 @@ class SessionController extends ChangeNotifier {
     final rows = <Object>[];
     var entryCount = 0;
     final turn = agent?.turnFor(_shownSession);
-    final loaded = _exchanges ?? const <Exchange>[];
+    // The transcript holds what a rewind left behind until the next prompt
+    // is sent.
+    final loaded = [
+      for (final exchange in _exchanges ?? const <Exchange>[])
+        if (!(agent?.leftBehind(_shownSession, exchange.prompt.time) ?? false))
+          exchange,
+    ];
     _shown = turn != null ? turn.among(loaded) : loaded;
     for (final exchange in _shown) {
       final entries = [

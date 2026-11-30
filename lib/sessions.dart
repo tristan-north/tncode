@@ -115,6 +115,11 @@ class SessionStore {
     if (_parsed.length > _parsedCount) _parsed.remove(_parsed.keys.first);
     return parsed.exchanges;
   }
+
+  /// The prompts of [session] that it can be rewound to, the oldest first.
+  /// The whole transcript is read for them.
+  Future<List<RewindPoint>> rewindPoints(SessionInfo session) =>
+      _runRewindPoints(session.path);
 }
 
 // The work for other isolates is started from top-level functions, so that
@@ -128,6 +133,9 @@ Future<List<SessionInfo>> _runScan(List<String> paths) =>
 
 Future<List<Exchange>> _runExchanges(SessionInfo session, int count) =>
     Isolate.run(() => _exchanges(session, count));
+
+Future<List<RewindPoint>> _runRewindPoints(String path) =>
+    Isolate.run(() => _rewindPoints(path));
 
 /// Tells when a transcript may have changed, by watching the projects
 /// directory and each project's directory in it.
@@ -210,26 +218,11 @@ List<Exchange> _exchanges(SessionInfo session, int count) {
   } on FileSystemException {
     return []; // Unreadable file: leave it out.
   }
-  // The messages read so far, the latest first, and how many of them are
-  // prompts.
-  final messages = <Map<String, dynamic>>[];
-  var prompts = 0;
-  var end = bytes.length;
+  final reader = _TranscriptReader(bytes);
   for (var wanted = count; ;) {
-    while (end > 0 && prompts < wanted) {
-      final start = bytes.lastIndexOf(0x0A, end - 1) + 1;
-      final line = _markedLine(bytes, start, end);
-      end = start - 1;
-      if (line.kinds & (_userLine | _assistantLine) == 0) continue;
-      final json = _decodeLine(bytes, line);
-      if (json == null) continue;
-      if (json['isSidechain'] == true || json['isMeta'] == true) continue;
-      if (json['type'] != 'user' && json['type'] != 'assistant') continue;
-      messages.add(json);
-      if (_isPrompt(json)) prompts++;
-    }
+    reader.read(wanted);
     final conversation = ConversationBuilder();
-    for (final json in messages.reversed) {
+    for (final json in reader.messages.reversed) {
       if (json['type'] == 'user') {
         conversation.addUser(json);
       } else {
@@ -245,15 +238,196 @@ List<Exchange> _exchanges(SessionInfo session, int count) {
       }
     }
     exchanges.removeWhere((e) => e.isBareCommand);
-    if (exchanges.length >= count || end <= 0) {
+    if (exchanges.length >= count || reader.atStart) {
       return exchanges.sublist(
         exchanges.length > count ? exchanges.length - count : 0,
       );
     }
     // Some of the prompts were bare commands: read further back for as
     // many more.
-    wanted = prompts + count - exchanges.length;
+    wanted = reader.prompts + count - exchanges.length;
   }
+}
+
+/// Reads the messages of a transcript from its end, and leaves out those
+/// that a rewind has left behind.
+///
+/// Each line of a conversation names the line that it follows, as its
+/// `parentUuid`, which is nearly always the line before it. After a rewind
+/// the next prompt follows an older line, and the prompts between the two,
+/// with their replies, are no longer of the conversation, though they stay
+/// in the file. A line can also follow an older one without any prompt
+/// between them, as the results of tool calls made at once do, and then
+/// nothing is left out.
+class _TranscriptReader {
+  _TranscriptReader(this._bytes) : _end = _bytes.length;
+
+  final Uint8List _bytes;
+
+  /// Where the part of the file that is not read yet ends.
+  int _end;
+
+  /// The messages read so far that are of the conversation, the latest
+  /// first.
+  final messages = <Map<String, dynamic>>[];
+
+  /// How many of [messages] are prompts.
+  int prompts = 0;
+
+  /// Whether the whole file has been read.
+  bool get atStart => _end <= 0;
+
+  /// The id of the line that the earliest line read so far follows. Null
+  /// when it follows none, or says nothing of it.
+  String? _follows;
+
+  /// While the line with the id [_follows] has not been reached: the
+  /// messages passed on the way to it, the latest first, and how many of
+  /// them are prompts. Null when the line before was the one followed.
+  List<Map<String, dynamic>>? _passed;
+  int _passedPrompts = 0;
+
+  /// Reads further back until [messages] has [wanted] prompts, or the file
+  /// has been read.
+  void read(int wanted) {
+    while (_end > 0 && (prompts < wanted || _passed != null)) {
+      final start = _bytes.lastIndexOf(0x0A, _end - 1) + 1;
+      final line = _markedLine(_bytes, start, _end);
+      _end = start - 1;
+      if (line.kinds & (_userLine | _assistantLine | _chainLine) == 0) continue;
+      final json = _decodeLine(_bytes, line);
+      if (json != null && json['isSidechain'] != true) _add(json);
+    }
+    // The line that was followed is not in the file, so nothing shows that
+    // what was passed was left behind.
+    if (_end <= 0) _keepPassed();
+  }
+
+  void _add(Map<String, dynamic> json) {
+    final type = json['type'];
+    final shown =
+        (type == 'user' || type == 'assistant') && json['isMeta'] != true;
+    final id = json['uuid'];
+    final passed = _passed;
+    if (id is! String) {
+      // Not a line of the conversation's chain. Claude Code writes none
+      // such that is a message.
+      if (shown) _keep(json, passed ?? messages);
+      return;
+    }
+    if (passed != null && id != _follows) {
+      if (shown) _keep(json, passed);
+      return;
+    }
+    if (passed != null) {
+      // What was passed was left behind if a prompt is in it.
+      if (_passedPrompts == 0) _keepPassed();
+      _passed = null;
+      _passedPrompts = 0;
+    } else if (_follows != null && id != _follows) {
+      _passed = [];
+      if (shown) _keep(json, _passed!);
+      return;
+    }
+    final parent = json['parentUuid'];
+    _follows = parent is String ? parent : null;
+    if (shown) _keep(json, messages);
+  }
+
+  void _keep(Map<String, dynamic> json, List<Map<String, dynamic>> among) {
+    among.add(json);
+    if (!_isPrompt(json)) return;
+    if (identical(among, messages)) {
+      prompts++;
+    } else {
+      _passedPrompts++;
+    }
+  }
+
+  void _keepPassed() {
+    messages.addAll(_passed ?? const []);
+    prompts += _passedPrompts;
+    _passed = null;
+    _passedPrompts = 0;
+  }
+}
+
+/// A prompt of a session that the session can be rewound to: the
+/// conversation to what it was before the prompt was sent, and the files to
+/// what they were then.
+class RewindPoint {
+  RewindPoint({
+    required this.id,
+    required this.parent,
+    required this.text,
+    required this.time,
+    this.images = 0,
+  });
+
+  /// The id of the prompt's message.
+  final String id;
+
+  /// The id of the line of the transcript that the prompt follows, which is
+  /// where the conversation ends when it is rewound. Null for a prompt that
+  /// follows nothing, as the first of a session does.
+  final String? parent;
+
+  final String text;
+  final DateTime? time;
+
+  /// How many images came with the prompt.
+  final int images;
+}
+
+/// The prompts of the transcript at [path], the oldest first, without those
+/// that a rewind has left behind.
+List<RewindPoint> _rewindPoints(String path) {
+  final Uint8List bytes;
+  try {
+    bytes = File(path).readAsBytesSync();
+  } on FileSystemException {
+    return [];
+  }
+  // 1 << 62 prompts are more than a file has.
+  final reader = _TranscriptReader(bytes)..read(1 << 62);
+  final points = <RewindPoint>[];
+  // Whether Claude said anything to the last of the points.
+  var answered = true;
+  // A slash command or shell escape that Claude said nothing to is not
+  // shown on the page, and is not offered either.
+  void dropBareCommand() {
+    if (answered || points.isEmpty) return;
+    final text = points.last.text;
+    if (text.startsWith('/') || text.startsWith('! ')) points.removeLast();
+  }
+
+  for (final json in reader.messages.reversed) {
+    if (json['type'] == 'assistant') {
+      final message = ConversationBuilder()..addAssistant(json);
+      answered |= message.entries.any((e) => e.kind == EntryKind.assistant);
+      continue;
+    }
+    final id = json['uuid'];
+    final parent = json['parentUuid'];
+    final message = ConversationBuilder()..addUser(json);
+    final prompt = message.entries
+        .where((e) => e.kind == EntryKind.user)
+        .firstOrNull;
+    if (prompt == null || id is! String) continue;
+    dropBareCommand();
+    answered = false;
+    points.add(
+      RewindPoint(
+        id: id,
+        parent: parent is String ? parent : null,
+        text: prompt.text,
+        time: prompt.time,
+        images: prompt.images.length,
+      ),
+    );
+  }
+  dropBareCommand();
+  return points;
 }
 
 /// Whether the message [json] starts an exchange.
@@ -330,8 +504,14 @@ List<SessionInfo> _scanSessions(List<String> paths) {
 // a wasted decode and nothing else; it cannot lie inside a string, where the
 // quotes would be escaped. A transcript written with spaces after its colons
 // would not match at all.
-const _userLine = 1, _assistantLine = 2, _titleLine = 4, _cwdLine = 8;
+const _userLine = 1,
+    _assistantLine = 2,
+    _titleLine = 4,
+    _cwdLine = 8,
+    _chainLine = 16;
 final _markers = {
+  // Every line of a conversation's chain has this, whatever its type.
+  ascii.encode('"parentUuid":'): _chainLine,
   ascii.encode('"type":"user"'): _userLine,
   ascii.encode('"type":"assistant"'): _assistantLine,
   ascii.encode('"type":"ai-title"'): _titleLine,
@@ -375,7 +555,9 @@ int _markerAt(Uint8List bytes, int at) {
   // Nearly every quote in a transcript fails this first test.
   if (at + 1 >= bytes.length) return 0;
   final next = bytes[at + 1];
-  if (next != 0x74 /* t */ && next != 0x63 /* c */ ) return 0;
+  if (next != 0x74 /* t */ && next != 0x63 /* c */ && next != 0x70 /* p */ ) {
+    return 0;
+  }
   marker:
   for (final MapEntry(key: marker, value: kind) in _markers.entries) {
     if (at + marker.length > bytes.length) continue;

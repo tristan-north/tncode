@@ -402,6 +402,90 @@ void main() {
     });
   });
 
+  group('a transcript that was rewound', () {
+    /// A line of the conversation's chain.
+    Map<String, Object?> at(String id, String? parent) => {
+      'uuid': id,
+      'parentUuid': parent,
+    };
+
+    /// A line that is no message, as Claude Code writes when a turn ends.
+    String system(String id, String? parent) => jsonEncode({
+      'type': 'system',
+      'subtype': 'stop_hook_summary',
+      ...at(id, parent),
+    });
+
+    // The second prompt and the third were left behind by the fourth, which
+    // follows the end of the first prompt's turn.
+    List<String> rewound() => [
+      _user('One', at('u1', null)),
+      _assistant([_text('First')], at('a1', 'u1')),
+      system('s1', 'a1'),
+      _user('Two', at('u2', 's1')),
+      _assistant([_text('Second')], at('a2', 'u2')),
+      _user('Three', at('u3', 'a2')),
+      _assistant([_text('Third')], at('a3', 'u3')),
+      _user('Four', at('u4', 's1')),
+      _assistant([_text('Fourth')], at('a4', 'u4')),
+    ];
+
+    test('has no exchanges that were left behind', () async {
+      final exchanges = await exchangesOf(rewound());
+      expect([for (final e in exchanges) e.prompt.text], ['One', 'Four']);
+      expect(exchanges.last.replies.single.text, 'Fourth');
+    });
+
+    test('is read further back for as many exchanges as asked', () async {
+      write('s', rewound());
+      final store = await load();
+      final exchanges = await store.recentExchanges(store.sessions.single, 2);
+      expect([for (final e in exchanges) e.prompt.text], ['One', 'Four']);
+    });
+
+    test('keeps what follows an older line of its own turn', () async {
+      Map<String, Object?> call(String id) => {
+        'type': 'tool_use',
+        'id': id,
+        'name': 'Bash',
+        'input': {'command': id},
+      };
+      Map<String, Object?> result(String id) => {
+        'type': 'tool_result',
+        'tool_use_id': id,
+        'content': 'out of $id',
+      };
+      // Two calls made at once: each result follows its own call.
+      final exchanges = await exchangesOf([
+        _user('Run both', at('u1', null)),
+        _assistant([call('t1')], at('a1', 'u1')),
+        _assistant([call('t2')], at('a2', 'a1')),
+        _user([result('t1')], at('r1', 'a1')),
+        _user([result('t2')], at('r2', 'a2')),
+        _assistant([_text('Done')], at('a3', 'r2')),
+      ]);
+      final replies = exchanges.single.replies;
+      expect(
+        [for (final e in replies) e.toolResult],
+        ['out of t1', 'out of t2', null],
+      );
+    });
+
+    test('offers its prompts to rewind to, with what each follows', () async {
+      write('s', [
+        ...rewound(),
+        _user('<command-name>/clear</command-name>', at('u5', 'a4')),
+      ]);
+      final store = await load();
+      final points = await store.rewindPoints(store.sessions.single);
+      expect(
+        [for (final p in points) (p.id, p.parent, p.text)],
+        [('u1', null, 'One'), ('u4', 's1', 'Four')],
+      );
+      expect(points.first.time, isNotNull);
+    });
+  });
+
   test('a home directory at the start of a path is shortened', () {
     final home = homeDir();
     if (home == null || home == '/') return;
