@@ -90,6 +90,7 @@ class _ComposerState extends State<Composer> {
     // The commands come from the agent a moment after they are asked for.
     widget.agent.addListener(_agentChanged);
     _menu.show();
+    HardwareKeyboard.instance.addHandler(_typedElsewhere);
     // The box takes the keyboard when it appears. Its autofocus would not
     // do: the page asks first, for its shortcuts.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -113,9 +114,51 @@ class _ComposerState extends State<Composer> {
   @override
   void dispose() {
     widget.agent.removeListener(_agentChanged);
+    HardwareKeyboard.instance.removeHandler(_typedElsewhere);
     _field.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  /// What is typed when nothing takes text goes to the box, which takes the
+  /// keyboard with it. So a click on the page, which takes the keyboard from
+  /// the box, does not have to be followed by one in the box. What is typed
+  /// in another box stays there, and so does what is typed while a menu or
+  /// the like is over the page, or with Control or Alt held.
+  bool _typedElsewhere(KeyEvent event) {
+    if (event is KeyUpEvent || !mounted) return false;
+    final character = event.character;
+    if (character == null ||
+        character.isEmpty ||
+        character.runes.any((rune) => rune < 0x20 || rune == 0x7f)) {
+      return false;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return false;
+    }
+    // The box is not there while questions or a rewind are in its place.
+    if (_focus.context == null || _focus.hasFocus) return false;
+    if (ModalRoute.of(context)?.isCurrent == false) return false;
+    final typing =
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<EditableText>() !=
+        null;
+    if (typing) return false;
+    final value = _field.value;
+    final selection = value.selection.isValid
+        ? value.selection
+        : TextSelection.collapsed(offset: value.text.length);
+    _field.value = TextEditingValue(
+      text: value.text.replaceRange(selection.start, selection.end, character),
+      selection: TextSelection.collapsed(
+        offset: selection.start + character.length,
+      ),
+    );
+    _focus.requestFocus();
+    return true;
   }
 
   String? get _suggestion => widget.agent.suggestionFor(widget.session);
@@ -391,6 +434,7 @@ class _ComposerState extends State<Composer> {
   }
 
   Widget _buildField(String? suggestion, bool empty) {
+    final colors = Theme.of(context).colorScheme;
     final offered = _offered;
     if (_picked >= offered.length) _picked = 0;
     final field = KeyedSubtree(
@@ -474,6 +518,11 @@ class _ComposerState extends State<Composer> {
                       hintMaxLines: 1,
                       isDense: true,
                       border: const OutlineInputBorder(),
+                      // The box looks the same when it has the keyboard,
+                      // which it has most of the time.
+                      focusedBorder: OutlineInputBorder(
+                        borderSide: BorderSide(color: colors.outline),
+                      ),
                     ),
                   ),
                 ),

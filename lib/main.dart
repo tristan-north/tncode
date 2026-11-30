@@ -15,6 +15,9 @@ void main(List<String> args) {
     exit(64);
   }
   options.startTimeout();
+  // The cursor of every box is a line that stays, and does not blink. The
+  // framework has no other way to say so.
+  EditableText.debugDeterministicCursor = true;
   runApp(TncodeApp(options: options));
 }
 

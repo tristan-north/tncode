@@ -29,7 +29,10 @@ void main() {
   late _FakeRewinder rewinder;
 
   /// Shows the box.
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(
+    WidgetTester tester, {
+    Widget above = const Spacer(),
+  }) async {
     rewinder = _FakeRewinder();
     agent = Agent(
       start: ({required onMessage, required onExit}) async =>
@@ -42,7 +45,7 @@ void main() {
         home: Scaffold(
           body: Column(
             children: [
-              const Spacer(),
+              above,
               Composer(
                 agent: agent,
                 session: '/sessions/abc.jsonl',
@@ -342,6 +345,67 @@ void main() {
       expect(find.text('Claude is at work'), findsOneWidget);
       expect(find.byType(RewindPanel), findsOneWidget);
       expect(rewinder.done, isEmpty);
+    });
+  });
+
+  group('what is typed when the box does not have the keyboard', () {
+    bool focused(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus;
+
+    testWidgets('goes to the box, which takes the keyboard', (tester) async {
+      await open(tester);
+      await tester.enterText(find.byType(TextField), 'So');
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pump();
+      expect(focused(tester), isFalse);
+
+      // What is typed after it comes as any text in the box does.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF, character: 'f');
+      await tester.pump();
+      expect(text(tester), 'Sof');
+      expect(focused(tester), isTrue);
+    });
+
+    testWidgets('is left alone when it is a key that types nothing, or one '
+        'with Control', (tester) async {
+      await open(tester);
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter, character: '\n');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF, character: 'f');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(text(tester), '');
+      expect(focused(tester), isFalse);
+    });
+
+    testWidgets('stays in another box that it is typed in', (tester) async {
+      final other = FocusNode();
+      addTearDown(other.dispose);
+      final otherField = TextEditingController();
+      addTearDown(otherField.dispose);
+      await open(
+        tester,
+        above: Expanded(
+          child: EditableText(
+            controller: otherField,
+            focusNode: other,
+            style: const TextStyle(),
+            cursorColor: Colors.black,
+            backgroundCursorColor: Colors.black,
+          ),
+        ),
+      );
+      other.requestFocus();
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF, character: 'f');
+      await tester.pump();
+      expect(text(tester), '');
+      expect(other.hasFocus, isTrue);
     });
   });
 
