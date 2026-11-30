@@ -167,7 +167,6 @@ class _NotesSidebarState extends State<NotesSidebar> {
                 ),
               Expanded(child: _buildTodo(todo, done.isNotEmpty)),
               if (done.isNotEmpty) ...[
-                Divider(height: 1, color: colors.outlineVariant),
                 _buildDoneHeader(done),
                 if (_doneOpen)
                   // At most the lower part of the sidebar, so that the notes
