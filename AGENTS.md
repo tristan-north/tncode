@@ -93,6 +93,8 @@ In the script:
   line, the typing into it on the next. Within one command nothing waits,
   which is what a drag needs.
 - `shot <file.png>` writes a picture of the window.
+- `record <file.mp4> <seconds>` starts a recording of the window and lets
+  the script go on. The app is not stopped until the recording is done.
 - The window is 1540x880 at the top left of the display, so a position in a
   picture from `shot` is the position to give `xdotool mousemove`.
 
@@ -101,6 +103,37 @@ How to work:
 1. Run once with only a `shot`, and read the picture to find the positions
    of what you want to click or select.
 2. Run again with the input, and a `shot` after each step you want to see.
+
+### Seeing something that moves
+
+A picture does not show an animation, or a row that jumps when another
+comes. Record the window while it happens, then look at the frames:
+
+```
+tool/drive --session=<id> <<'END'
+record /tmp/run.mp4 10
+xdotool mousemove 1064 605 click 1
+END
+tool/drive changes /tmp/run.mp4
+tool/drive frames /tmp/run.mp4 2.0 0.6 /tmp/frames.png 1000:500:110:260
+```
+
+- `changes <file.mp4>` prints the times, in seconds from the start of the
+  recording, at which the picture changed. Something that moves all the
+  time, such as the lights that show that Claude is at work, makes every
+  frame a change.
+- `frames <file.mp4> <from> <seconds> <file.png>` writes 18 frames of that
+  part of the recording side by side in one picture, from the top left to
+  the bottom right, each at a third of its size. A fifth argument,
+  `W:H:X:Y`, shows only that part of each frame, at its full size.
+- Both can be run in the script or, as above, after the app has stopped.
+- A recording is 30 frames a second, so an animation of 360 ms is 11 frames.
+  To see more of its steps, make it slower for the run: give its duration
+  ten times the length, build, record, and set it back.
+- To have rows come while the app is watched without sending a prompt, run
+  the app with `CLAUDE_CONFIG_DIR` on a transcript of your own, as described
+  for screenshots, and add lines to the file from the script. The app shows
+  them about half a second later.
 
 Things to know:
 
@@ -139,7 +172,7 @@ Things to know:
   whose directory nothing of value is in.
 - Widget tests cannot send a prompt. `test/agent_test.dart` shows how to
   stand in for the sidecar and say what the SDK would.
-- `xdotool` and `ffmpeg`, which `shot` uses, must be installed. `Xvfb` is
+- `xdotool` and `ffmpeg`, which `shot` and `record` use, must be installed. `Xvfb` is
   needed as for screenshots.
 - Widget tests in `test/` are quicker for checking logic, but they do not
   show focus problems: `tester.enterText` gives the field the keyboard

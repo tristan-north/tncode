@@ -257,14 +257,6 @@ class _ComposerState extends State<Composer> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (turn?.running ?? false)
-            LinearProgressIndicator(
-              minHeight: 2,
-              color: colors.tertiary,
-              backgroundColor: colors.outlineVariant,
-            )
-          else
-            Divider(height: 2, thickness: 1, color: colors.outlineVariant),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
             child: Center(

@@ -6,7 +6,7 @@ latest prompts of one session, with Claude's replies, and follows the session
 as it is written to. The box under the conversation sends a prompt to Claude
 as the next one of that session.
 
-- The bar along the bottom offers the sessions with the latest messages, and
+- The bar under the header offers the sessions with the latest messages, and
   the project name at the top of the sidebar opens the latest session of
   another project.
 - Selecting text in a reply, or clicking two words with Shift held, opens a

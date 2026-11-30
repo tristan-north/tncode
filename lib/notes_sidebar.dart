@@ -145,10 +145,7 @@ class _NotesSidebarState extends State<NotesSidebar> {
     final colors = Theme.of(context).colorScheme;
     return Container(
       width: NotesSidebar.width,
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerLow,
-        border: Border(left: BorderSide(color: colors.outlineVariant)),
-      ),
+      color: colors.surfaceContainerLow,
       child: ListenableBuilder(
         listenable: widget.notes,
         builder: (context, _) {

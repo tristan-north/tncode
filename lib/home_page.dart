@@ -18,7 +18,9 @@ import 'session_bar.dart';
 import 'session_controller.dart';
 import 'conversation.dart';
 import 'sessions.dart';
+import 'smooth_height.dart';
 import 'status_bar.dart';
+import 'working_indicator.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.options});
@@ -28,6 +30,10 @@ class HomePage extends StatefulWidget {
   @override
   State<HomePage> createState() => _HomePageState();
 }
+
+/// Stands among the rows of a conversation for what shows that Claude is
+/// at work.
+const _workingRow = Object();
 
 class _HomePageState extends State<HomePage> {
   late final SessionController _controller;
@@ -47,7 +53,31 @@ class _HomePageState extends State<HomePage> {
   bool _showNotes = true;
   final _noteFocus = FocusNode();
 
-  final _scroll = ScrollController();
+  late final _scroll = FollowingScrollController(
+    follow: () => _follow && _atLatest,
+  );
+
+  /// Whether the row of the lights that show that Claude is at work was
+  /// there when the page was last built.
+  bool _workingShown = false;
+
+  /// Whether the view was at its end when it last moved. One that was stays
+  /// there while what is under it grows.
+  bool _follow = false;
+
+  /// What tells each row that is shown from the others, and those of them
+  /// that came with the last load, with when that was: they grow from
+  /// nothing if they are built soon after.
+  List<String> _rowIds = const [];
+
+  /// What the list knows each row by, which for a row that took the place
+  /// of another is what that one was known by.
+  Map<String, String> _rowKeys = const {};
+  Set<String> _freshIds = const {};
+  DateTime _freshSince = DateTime(0);
+
+  static String _rowId(Object row) =>
+      row is Exchange ? 'heading ${row.prompt.id}' : (row as Entry).id;
   final _searchField = TextEditingController();
   final _searchFocus = FocusNode();
 
@@ -62,6 +92,10 @@ class _HomePageState extends State<HomePage> {
       onLoaded: _loaded,
       onProblem: options.fail,
     )..addListener(_changed);
+    _scroll.addListener(() {
+      final position = _scroll.position;
+      _follow = position.pixels >= position.maxScrollExtent - 1;
+    });
     // A screenshot sends nothing.
     if (options.screenshot == null) _agent.start();
     // The sidecar is stopped with the app. Should the app be killed, the
@@ -95,6 +129,31 @@ class _HomePageState extends State<HomePage> {
   void _loaded(Loaded kind) {
     final options = widget.options;
     final first = kind == Loaded.first;
+    final ids = [for (final row in _controller.rows) _rowId(row)];
+    final were = _rowIds.toSet();
+    final are = ids.toSet();
+    final fresh = <String>{};
+    final keys = <String, String>{};
+    for (final (i, id) in ids.indexed) {
+      final key = _rowKeys[id];
+      if (key != null) {
+        keys[id] = key;
+      } else if (i < _rowIds.length && !are.contains(_rowIds[i])) {
+        // The row has taken the place of another, as a message does of
+        // what had come of it while Claude wrote it. It goes on from the
+        // height of that one.
+        keys[id] = _rowKeys[_rowIds[i]] ?? id;
+      } else {
+        keys[id] = id;
+        // Not the first rows of a page that had none: a list does not keep
+        // a row with no height that it starts with.
+        if (kind == Loaded.updated && were.isNotEmpty) fresh.add(id);
+      }
+    }
+    _freshIds = fresh;
+    _rowKeys = keys;
+    _freshSince = DateTime.now();
+    _rowIds = ids;
     // A view that is at its end stays there as messages arrive; one that
     // has been scrolled back is left where it is. A session opens at its
     // end.
@@ -103,7 +162,8 @@ class _HomePageState extends State<HomePage> {
       Loaded.switched => true,
       Loaded.updated =>
         _scroll.hasClients &&
-            _scroll.position.pixels >= _scroll.position.maxScrollExtent,
+            (_follow ||
+                _scroll.position.pixels >= _scroll.position.maxScrollExtent),
     };
     if (kind == Loaded.switched) setState(() => _atLatest = false);
     // On the first load, and when another session is opened, the list
@@ -202,7 +262,16 @@ class _HomePageState extends State<HomePage> {
                   children: [_buildHeader(), if (_searching) _buildSearchBar()],
                 ),
               ),
-              Divider(height: 1, color: colors.outlineVariant),
+              if (_controller.sessions.isNotEmpty) ...[
+                Material(
+                  color: colors.surfaceContainerLow,
+                  child: SessionBar(
+                    sessions: _controller.sessions,
+                    current: _controller.session,
+                    onSelected: _controller.selectSession,
+                  ),
+                ),
+              ],
               Expanded(
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -249,18 +318,6 @@ class _HomePageState extends State<HomePage> {
                   ],
                 ),
               ),
-              if (_controller.sessions.isNotEmpty) ...[
-                Divider(height: 1, color: colors.outlineVariant),
-                Material(
-                  color: colors.surfaceContainerLow,
-                  child: SessionBar(
-                    sessions: _controller.sessions,
-                    current: _controller.session,
-                    onSelected: _controller.selectSession,
-                  ),
-                ),
-              ],
-              Divider(height: 1, color: colors.outlineVariant),
               Material(
                 color: colors.surfaceContainerLow,
                 child: StatusBar(
@@ -426,6 +483,32 @@ class _HomePageState extends State<HomePage> {
     if (rows.isEmpty) {
       return _Message('No messages contain “${_controller.query}”');
     }
+    // What shows that Claude is at work is a row of its own, under the last
+    // row of the prompt it is at work on: the one before the heading of the
+    // next prompt. The row stays when the work is done, with nothing in it,
+    // so that the room it took is given up over a moment and not at once.
+    final turn = _agent.turnFor(_controller.session);
+    final atWork = turn != null && turn.running;
+    final workFrom = turn == null
+        ? -1
+        : rows.indexWhere(
+            (r) => r is Exchange && r.prompt.id == turn.prompt.id,
+          );
+    final workNext = workFrom < 0
+        ? -1
+        : rows.indexWhere((r) => r is Exchange, workFrom + 1);
+    final workEnd = workNext < 0 ? rows.length : workNext;
+    final items = workFrom < 0
+        ? rows
+        : [...rows.take(workEnd), _workingRow, ...rows.skip(workEnd)];
+    // The lights grow from nothing when the work starts.
+    final workingFresh = workFrom >= 0 && !_workingShown;
+    _workingShown = workFrom >= 0;
+    // Rows that have just come grow from nothing.
+    final fresh =
+        DateTime.now().difference(_freshSince) < SmoothHeight.duration * 3
+        ? _freshIds
+        : const <String>{};
     return Opacity(
       opacity: _atLatest ? 1 : 0,
       child: AnnotationLayer(
@@ -435,42 +518,50 @@ class _HomePageState extends State<HomePage> {
           child: ListView.builder(
             controller: _scroll,
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-            itemCount: rows.length,
+            itemCount: items.length,
             itemBuilder: (context, i) {
-              final row = rows[i];
+              final row = items[i];
               final heading = row is Exchange;
-              final last = i + 1 == rows.length || rows[i + 1] is Exchange;
-              // An exchange is drawn as one panel, which is made of its rows:
-              // the heading rounds the top corners and the last entry the
-              // bottom ones.
+              final working = identical(row, _workingRow);
+              final last = i + 1 == items.length || items[i + 1] is Exchange;
+              // An exchange is drawn as one panel, which is made of its
+              // rows: the heading rounds the top corners and the last
+              // entry the bottom ones.
               const radius = Radius.circular(10);
-              final panel = Container(
-                width: double.infinity,
+              final content = Padding(
                 padding: EdgeInsets.fromLTRB(
                   14,
                   heading ? 12 : 0,
                   14,
                   last ? 10 : 0,
                 ),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainer,
-                  borderRadius: BorderRadius.vertical(
-                    top: heading ? radius : Radius.zero,
-                    bottom: last ? radius : Radius.zero,
-                  ),
-                ),
                 child: heading
                     ? ExchangeHeading(row)
+                    : working
+                    ? (atWork
+                          ? const WorkingIndicator()
+                          : const SizedBox(width: double.infinity))
                     : _buildEntry(row as Entry),
               );
+              // The list would hand a row what the row before it at its
+              // place had kept, were they not told apart: a row that came
+              // above the lights would not be new to it.
+              final id = working ? 'working' : _rowId(row);
               return Center(
+                key: ValueKey(_rowKeys[id] ?? id),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 960),
-                  child: Column(
-                    children: [
-                      if (heading && i > 0) const SizedBox(height: 22),
-                      panel,
-                    ],
+                  child: SmoothHeight(
+                    fresh: working ? workingFresh : fresh.contains(id),
+                    gap: heading && i > 0 ? 22 : 0,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainer,
+                      borderRadius: BorderRadius.vertical(
+                        top: heading ? radius : Radius.zero,
+                        bottom: last ? radius : Radius.zero,
+                      ),
+                    ),
+                    child: content,
                   ),
                 ),
               );

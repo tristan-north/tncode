@@ -4,7 +4,7 @@ import 'paths.dart';
 import 'sessions.dart';
 import 'theme.dart';
 
-/// The bar along the bottom, with a button for each of [sessions].
+/// The bar under the header, with a button for each of [sessions].
 class SessionBar extends StatelessWidget {
   const SessionBar({
     super.key,
@@ -42,7 +42,7 @@ class SessionBar extends StatelessWidget {
 }
 
 /// A button on the session bar: the session's project, in a pill of the
-/// project's colour, above the session's title. It is filled in when its
+/// project's colour, above the session's title. It is filled in grey when its
 /// session is the one shown.
 class _SessionButton extends StatelessWidget {
   const _SessionButton({
@@ -68,11 +68,9 @@ class _SessionButton extends StatelessWidget {
             foregroundColor: active
                 ? colors.onSurface
                 : colors.onSurfaceVariant,
-            backgroundColor: active ? color.withValues(alpha: 0.16) : null,
+            backgroundColor: active ? colors.surfaceContainerHighest : null,
             side: BorderSide(
-              color: active
-                  ? color.withValues(alpha: 0.7)
-                  : colors.outlineVariant,
+              color: active ? colors.outline : colors.outlineVariant,
             ),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(6),

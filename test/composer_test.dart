@@ -175,12 +175,10 @@ void main() {
 
     await ask(session('other'));
     expect(agent.questionsFor('/sessions/other.jsonl'), isNotNull);
-    expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.byType(QuestionPanel), findsNothing);
 
     // The other session is still at work.
     await ask(session('abc'));
-    expect(find.byType(LinearProgressIndicator), findsOneWidget);
     expect(find.byType(QuestionPanel), findsOneWidget);
     // The times under the box count up until the turn is over.
     sidecar.about('done');

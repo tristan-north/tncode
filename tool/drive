@@ -10,11 +10,39 @@
 #
 # The arguments go to the app. Standard input is a bash script that is run
 # once the app's window is up, with DISPLAY set to that display, with
-# `shot <file.png>` defined to write a picture of the window, and with a
-# short wait after each xdotool command. The app is stopped when the script
-# ends. Runs the debug build unless TNCODE_BUILD says
+# `shot <file.png>` defined to write a picture of the window, with
+# `record <file.mp4> <seconds>` defined to start a recording of it, and with
+# a short wait after each xdotool command. The app is stopped when the
+# script ends and its recordings are done. `changes <file.mp4>` and
+# `frames <file.mp4> <from> <seconds> <file.png>` then show what is in a
+# recording, and can be run after the app has stopped too:
+# `tool/drive changes <file.mp4>`. Runs the debug build unless TNCODE_BUILD says
 # otherwise (TNCODE_BUILD=release). What the app and its sidecar print goes
 # to the file that TNCODE_LOG names, if it is set.
+
+# Prints the times, in seconds from the start of a recording, at which the
+# picture changed.
+changes() {
+  ffmpeg -nostdin -i "$1" -vf "select='gt(scene,0.0008)',metadata=print:file=-" \
+    -f null - 2>/dev/null |
+    sed -n 's/.*pts_time:\([0-9.]*\).*/\1/p' |
+    awk '{ printf "%.1f\n", $1 }' | uniq | paste -sd' '
+}
+
+# Writes the frames of a part of a recording side by side in one picture:
+# 18 of them, from the top left to the bottom right, each at a third of
+# its size. A fifth argument is the part of each frame to show, as
+# W:H:X:Y, which is then shown at its full size.
+frames() {
+  local part="scale=iw/3:-1"
+  if [ -n "$5" ]; then part="crop=$5"; fi
+  ffmpeg -nostdin -loglevel error -y -ss "$2" -t "$3" -i "$1" \
+    -vf "fps=18/$3,$part,tile=3x6" -frames:v 1 "$4"
+}
+
+case "$1" in
+  changes | frames) "$@"; exit ;;
+esac
 
 app="$(dirname "$0")/../build/linux/x64/${TNCODE_BUILD:-debug}/bundle/tncode"
 
@@ -59,4 +87,18 @@ shot() {
     -i "$DISPLAY" -frames:v 1 "$1"
 }
 
+# Starts a recording of the window and goes on with the script while it is
+# made.
+recordings=()
+record() {
+  ffmpeg -nostdin -loglevel error -y -f x11grab -framerate 30 \
+    -video_size "${WIDTH}x${HEIGHT}" -i "$DISPLAY" -t "$2" \
+    -c:v libx264 -preset ultrafast -qp 10 "$1" &
+  recordings+=($!)
+  # The first frames are lost if what is recorded starts at once.
+  sleep 0.5
+}
+
 eval "$script"
+# The app is not stopped under a recording.
+if [ ${#recordings[@]} -gt 0 ]; then wait "${recordings[@]}"; fi
