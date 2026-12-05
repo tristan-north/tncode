@@ -11,6 +11,7 @@ class SessionBar extends StatelessWidget {
     required this.sessions,
     required this.current,
     required this.onSelected,
+    required this.onNew,
   });
 
   final List<SessionInfo> sessions;
@@ -19,23 +20,49 @@ class SessionBar extends StatelessWidget {
   final String? current;
   final ValueChanged<SessionInfo> onSelected;
 
+  /// Called to open a new session in the project of the one that is open.
+  final VoidCallback onNew;
+
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      child: Row(
-        children: [
-          for (final (i, session) in sessions.indexed) ...[
-            if (i > 0) const SizedBox(width: 8),
-            Expanded(
-              child: _SessionButton(
-                session: session,
-                active: session.path == current,
-                onPressed: () => onSelected(session),
+      // The button for a new session is as high as the others.
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final session in sessions) ...[
+              Expanded(
+                child: _SessionButton(
+                  session: session,
+                  active: session.path == current,
+                  onPressed: () => onSelected(session),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Tooltip(
+              message: 'New session in this project (Ctrl+T)',
+              child: OutlinedButton(
+                onPressed: onNew,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: colors.onSurfaceVariant,
+                  side: BorderSide(color: colors.outlineVariant),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                  visualDensity: VisualDensity.standard,
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Icon(Icons.add, size: 18),
               ),
             ),
           ],
-        ],
+        ),
       ),
     );
   }

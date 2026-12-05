@@ -115,6 +115,7 @@ class _HomePageState extends State<HomePage> {
     _controller = SessionController(
       onlySession: options.session,
       startProject: options.project,
+      startNew: options.newSession,
       agent: _agent,
       onLoaded: _loaded,
       onProblem: options.fail,
@@ -263,6 +264,8 @@ class _HomePageState extends State<HomePage> {
               _openSearch,
           const SingleActivator(LogicalKeyboardKey.keyN, control: true):
               _addNote,
+          const SingleActivator(LogicalKeyboardKey.keyT, control: true):
+              _controller.newSession,
           if (_searching)
             const SingleActivator(LogicalKeyboardKey.escape): _closeSearch,
         },
@@ -285,6 +288,7 @@ class _HomePageState extends State<HomePage> {
                     sessions: _controller.sessions,
                     current: _controller.session,
                     onSelected: _controller.selectSession,
+                    onNew: _controller.newSession,
                   ),
                 ),
               Expanded(
@@ -480,6 +484,12 @@ class _HomePageState extends State<HomePage> {
     final exchanges = _controller.exchanges;
     if (exchanges == null) {
       return const Center(child: CircularProgressIndicator());
+    }
+    if (exchanges.isEmpty && _controller.isNew) {
+      return _Message(
+        'A new session in ${shortenHome(_controller.project ?? '')}\n'
+        'It starts with the first prompt that is sent.',
+      );
     }
     if (exchanges.isEmpty) {
       final root = claudeProjectsDir();

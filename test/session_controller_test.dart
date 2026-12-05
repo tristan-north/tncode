@@ -532,4 +532,104 @@ void main() {
     await nextLoad();
     expect(texts().sublist(3), ['/context', 'Context usage']);
   });
+
+  test('a new session is started by its first prompt, with an id made here, '
+      'and goes on as any other when its transcript is read', () async {
+    _FakeSidecar? sidecar;
+    final agent = Agent(
+      start: ({required onMessage, required onExit}) async =>
+          sidecar = _FakeSidecar(onMessage),
+    );
+    addTearDown(agent.dispose);
+    final other = write('a', _exchange('one', cwd: root.path));
+    await start(agent: agent);
+
+    controller.newSession();
+    await nextLoad();
+    expect(loads.last, Loaded.switched);
+    expect(controller.isNew, isTrue);
+    expect(controller.exchanges, isEmpty);
+    expect(controller.project, root.path);
+    expect(controller.sessions.map((s) => s.title), ['New session', 'one']);
+    final path = controller.session!;
+    expect(path, isNot(other.path));
+    expect(File(path).parent.path, other.parent.path);
+    // Asking again leaves the one that is open.
+    controller.newSession();
+    expect(controller.session, path);
+    expect(controller.canSend, isTrue);
+
+    controller.send('two');
+    expect(texts(), ['two']);
+    expect(controller.isNew, isFalse);
+    await pumpEventQueue();
+    final id = sidecar!.sent.single['session'] as String;
+    expect(path, '${other.parent.path}/$id.jsonl');
+    expect(id, matches(RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')));
+    expect(sidecar!.sent.single['fresh'], isTrue);
+    expect(sidecar!.sent.single['cwd'], root.path);
+
+    final reply = message('assistant', 'reply', [_text('Reply to two')]);
+    sidecar!.message(reply);
+    sidecar!.message({'type': 'result', 'subtype': 'success'});
+    expect(texts(), ['two', 'Reply to two']);
+
+    // Claude Code writes the transcript where it was expected.
+    File(path).writeAsStringSync(
+      '${jsonEncode(message('user', sidecar!.prompt, 'two'))}\n'
+      '${jsonEncode(reply)}\n',
+    );
+    await nextLoad();
+    expect(loads.last, Loaded.updated);
+    expect(controller.session, path);
+    expect(texts(), ['two', 'Reply to two']);
+    expect(controller.sessions.map((s) => s.title), ['two', 'one']);
+
+    // The next prompt goes on with the session.
+    sidecar!.sent.clear();
+    controller.send('three');
+    await pumpEventQueue();
+    expect(sidecar!.sent.single['session'], id);
+    expect(sidecar!.sent.single.containsKey('fresh'), isFalse);
+  });
+
+  test('a new session that nothing was sent in is gone when another is '
+      'picked', () async {
+    write('a', _exchange('one'));
+    await start();
+    final a = controller.sessions.single;
+    controller.newSession();
+    await nextLoad();
+    expect(controller.sessions, hasLength(2));
+
+    controller.selectSession(a);
+    await nextLoad();
+    expect(controller.sessions, [a]);
+    expect(controller.isNew, isFalse);
+    expect(texts(), ['one', 'ls one', 'Reply to one']);
+  });
+
+  test('opens at a new session of the project that is named', () async {
+    write('a', _exchange('one', cwd: '/home/me/dev/app'));
+    File('${root.path}/-other/b.jsonl')
+      ..parent.createSync()
+      ..writeAsStringSync(
+        '${_exchange('two', cwd: '/home/me/other').join('\n')}\n',
+      );
+    controller = SessionController(
+      root: root.path,
+      startProject: 'app',
+      startNew: true,
+      onLoaded: loads.add,
+    );
+    await pumpEventQueue();
+    while (loads.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(loads, [Loaded.first]);
+    expect(controller.isNew, isTrue);
+    expect(controller.project, '/home/me/dev/app');
+    expect(File(controller.session!).parent.path, '${root.path}/-proj');
+    expect(controller.sessions, hasLength(3));
+  });
 }

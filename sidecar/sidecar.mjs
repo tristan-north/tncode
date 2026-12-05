@@ -5,10 +5,12 @@
 // Each line of stdin and of stdout is one JSON object. Logs go to stderr.
 //
 // From the app:
-//   {type: "send", prompt, text, images, cwd, session, resumeAt}
+//   {type: "send", prompt, text, images, cwd, session, fresh, resumeAt}
 //       Send `text` as the next prompt of the session with id `session`, or
 //       of a new session when it is null, with `cwd` as the working
-//       directory. `images`, which may be left out, are sent with it: each
+//       directory. When `fresh` is true, which it need not be given as
+//       otherwise, the session is a new one that gets `session`, a UUID
+//       that the app makes up, as its id. `images`, which may be left out, are sent with it: each
 //       is {mediaType, data}, with the file in base64 as `data`. `text` may
 //       be empty when there are images.
 //       `prompt` is a UUID that the app makes up. It becomes the
@@ -177,7 +179,7 @@ async function mcpServersConnected(running) {
   }
 }
 
-async function send({ prompt, text, images = [], cwd, session, resumeAt }) {
+async function send({ prompt, text, images = [], cwd, session, fresh, resumeAt }) {
   // The text comes first, where the app expects it to be.
   const content =
     images.length === 0
@@ -221,8 +223,11 @@ async function send({ prompt, text, images = [], cwd, session, resumeAt }) {
       prompt: messages(),
       options: {
         cwd,
-        resume: session ?? undefined,
-        resumeSessionAt: resumeAt ?? undefined,
+        // The SDK takes an id for a new session or a session to go on with,
+        // and not both.
+        ...(fresh
+          ? { sessionId: session }
+          : { resume: session ?? undefined, resumeSessionAt: resumeAt ?? undefined }),
         ...baseOptions,
         permissionMode: 'auto',
         includePartialMessages: true,

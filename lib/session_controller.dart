@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -71,6 +72,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
     String? root,
     this.onlySession,
     this.startProject,
+    this.startNew = false,
     this.agent,
     this.onLoaded,
     this.onProblem,
@@ -87,6 +89,10 @@ class SessionController extends ChangeNotifier implements Rewinder {
   /// The name of the project whose latest session to open at. Null for the
   /// session with the latest message.
   final String? startProject;
+
+  /// Whether to open at a new session of the project that would be opened
+  /// at, and not at a session that it has.
+  final bool startNew;
 
   /// What sends prompts to Claude. Null when the sessions are only read.
   final Agent? agent;
@@ -144,8 +150,64 @@ class SessionController extends ChangeNotifier implements Rewinder {
   /// The directory of the project that the session asked for belongs to.
   /// That session is not on the bar yet when it has just been picked by its
   /// project.
-  String? get project =>
-      _store.sessions.where((s) => s.path == _session).firstOrNull?.projectDir;
+  String? get project => _info(_session)?.projectDir;
+
+  /// A session that was made here with [newSession] and whose transcript
+  /// has not been read: it has none until Claude Code has had its first
+  /// prompt. Null when there is none.
+  SessionInfo? _draft;
+
+  /// The paths of the sessions that were made here. They are offered
+  /// whichever one [onlySession] names.
+  final _made = <String>{};
+
+  /// Whether the session that is shown is a new one, with no prompt yet.
+  bool get isNew {
+    final draft = _draft;
+    return draft != null &&
+        draft.path == _shownSession &&
+        identical(_shownInfo, draft) &&
+        agent?.turnFor(draft.path) == null;
+  }
+
+  /// The session at [path]: the one whose transcript was read, or else the
+  /// one made here that has none yet.
+  SessionInfo? _info(String? path) =>
+      _store.sessions.where((s) => s.path == path).firstOrNull ??
+      (_draft?.path == path ? _draft : null);
+
+  /// A session that is yet to be started, in the project of [sibling]. Its
+  /// id is made up here and given to Claude Code with its first prompt, so
+  /// where its transcript will be is known from the start: beside that of
+  /// [sibling].
+  SessionInfo _draftBeside(SessionInfo sibling) {
+    final id = randomUuid();
+    final draft = SessionInfo(
+      id: id,
+      path: '${File(sibling.path).parent.path}/$id.jsonl',
+      title: 'New session',
+      projectDir: sibling.projectDir,
+      lastActivity: DateTime.now(),
+    );
+    _made.add(draft.path);
+    return draft;
+  }
+
+  /// Opens a new session in the project of the one that is open. It has no
+  /// prompts, and Claude Code knows nothing of it until the first is sent.
+  /// One that is left with nothing sent is gone.
+  void newSession() {
+    final current = _info(_session);
+    if (current == null) return;
+    // A new session with nothing sent is open as it is.
+    if (identical(current, _draft) && agent?.turnFor(current.path) == null) {
+      return;
+    }
+    _draft = _draftBeside(current);
+    _session = _draft!.path;
+    notifyListeners();
+    _load();
+  }
 
   /// What the entries shown must contain, in lower case. Empty to show them
   /// all.
@@ -192,6 +254,14 @@ class SessionController extends ChangeNotifier implements Rewinder {
 
   void selectSession(SessionInfo session) {
     if (session.path == _session) return;
+    // A new session that nothing was sent in is not kept. One that has its
+    // first prompt stays on the bar until its transcript is read.
+    final draft = _draft;
+    if (draft != null &&
+        draft.path != session.path &&
+        agent?.turnFor(draft.path) == null) {
+      _draft = null;
+    }
     _session = session.path;
     notifyListeners();
     _load();
@@ -214,8 +284,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
       _shownInfo != null &&
       !_disposed;
 
-  SessionInfo? get _shownInfo =>
-      _store.sessions.where((s) => s.path == _shownSession).firstOrNull;
+  SessionInfo? get _shownInfo => _info(_shownSession);
 
   /// Sends [text] to Claude as the next prompt of the session that is shown,
   /// with [images], which are PNG files.
@@ -230,13 +299,16 @@ class SessionController extends ChangeNotifier implements Rewinder {
       text,
       images: images,
       resumeAt: _store.resumeAt(session.path),
+      // A first prompt that failed before Claude Code wrote anything is
+      // followed by another first prompt.
+      fresh: identical(session, _draft) && !File(session.path).existsSync(),
     );
   }
 
   @override
   Future<List<RewindPoint>> rewindPoints() async {
     final session = _shownInfo;
-    if (session == null) return const [];
+    if (session == null || identical(session, _draft)) return const [];
     return _store.rewindPoints(session);
   }
 
@@ -289,7 +361,9 @@ class SessionController extends ChangeNotifier implements Rewinder {
   /// much of the plan's limits is used.
   void refreshUsage() {
     final session = _shownInfo;
-    if (session != null && !_disposed) agent?.loadUsage(session);
+    // Claude Code has no session to ask about until the first prompt.
+    if (session == null || identical(session, _draft) || _disposed) return;
+    agent?.loadUsage(session);
   }
 
   void _agentChanged() {
@@ -337,10 +411,14 @@ class SessionController extends ChangeNotifier implements Rewinder {
       // A session named on the command line is shown alone.
       final wanted = onlySession;
       if (wanted != null) {
-        sessions = wanted == 'latest'
-            ? sessions.take(1).toList()
+        final named = wanted == 'latest'
+            ? sessions.where((s) => !_made.contains(s.path)).take(1).toList()
             : sessions.where((s) => s.id.startsWith(wanted)).toList();
-        if (sessions.isEmpty) onProblem?.call('no session matches "$wanted"');
+        if (named.isEmpty) onProblem?.call('no session matches "$wanted"');
+        sessions = [
+          for (final s in sessions)
+            if (named.contains(s) || _made.contains(s.path)) s,
+        ];
       }
 
       // A project named on the command line opens at its latest session.
@@ -353,18 +431,30 @@ class SessionController extends ChangeNotifier implements Rewinder {
             ?.path;
         if (path == null) onProblem?.call('no project matches "$named"');
       }
+      if (first && startNew) {
+        final beside =
+            sessions.where((s) => s.path == path).firstOrNull ??
+            sessions.firstOrNull;
+        if (beside != null) path = (_draft = _draftBeside(beside)).path;
+      }
+      // A session that was made here is as any other once its transcript
+      // is read.
+      if (sessions.any((s) => s.path == _draft?.path)) _draft = null;
+      final draft = _draft;
       // The session stays the one that was picked, whichever has the latest
       // message, and stays on the bar when eight others have later ones.
       final session =
           sessions.where((s) => s.path == path).firstOrNull ??
+          (draft?.path == path ? draft : null) ??
           sessions.firstOrNull;
-      final shown = sessions.take(_sessionCount).toList();
+      // A new session is the latest there is.
+      final shown = [?draft, ...sessions].take(_sessionCount).toList();
       if (session != null && !shown.contains(session)) shown.last = session;
       // What is left of a conversation that was rewound is opened as
       // another one is, at its end.
       final switched = !first && (session?.path != _shownSession || rewound);
 
-      final exchanges = session == null
+      final exchanges = session == null || identical(session, draft)
           ? const <Exchange>[]
           : await _store.recentExchanges(session, _exchangeCount);
       if (_disposed) return;
@@ -398,7 +488,10 @@ class SessionController extends ChangeNotifier implements Rewinder {
       if (!same) _updateRows();
       notifyListeners();
       if (same) return;
-      if (session != null) _loadUsage(session, now: first || switched);
+      // Claude Code has no session to ask about until the first prompt.
+      if (session != null && !identical(session, draft)) {
+        _loadUsage(session, now: first || switched);
+      }
       onLoaded?.call(
         first
             ? Loaded.first

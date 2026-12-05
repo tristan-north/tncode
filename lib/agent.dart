@@ -154,11 +154,15 @@ class Agent extends ChangeNotifier {
   /// PNG files. The conversation goes on from the line of the transcript
   /// with the id [resumeAt], if one is given, and what came after that line
   /// is left behind: a rewind. Otherwise it goes on from its end.
+  ///
+  /// When [fresh], the session is one that Claude Code does not have yet,
+  /// and is started with the id of [session].
   Future<void> send(
     SessionInfo session,
     String text, {
     List<Uint8List> images = const [],
     String? resumeAt,
+    bool fresh = false,
   }) async {
     if (busyIn(session.path)) return;
     final known = _settings[session.path];
@@ -193,6 +197,7 @@ class Agent extends ChangeNotifier {
           ],
         'cwd': session.projectDir,
         'session': session.id,
+        if (fresh) 'fresh': true,
         'resumeAt': ?resumeAt,
       });
       return;

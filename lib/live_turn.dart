@@ -23,7 +23,7 @@ class LiveTurn {
     List<Uint8List> images = const [],
     this._model,
     this._effort,
-  }) : id = _uuid() {
+  }) : id = randomUuid() {
     prompt = Entry(
       EntryKind.user,
       text,
@@ -163,7 +163,9 @@ class LiveTurn {
     final own = {for (final reply in replies) reply.id: reply};
     final heldIds = {for (final reply in held.replies) reply.id};
     final merged = Exchange(
-      session,
+      // What the transcript says of the session is later than what was
+      // known when the prompt was sent: a new session has its title now.
+      held.session,
       held.prompt,
       replies: [
         for (final reply in held.replies) own[reply.id] ?? reply,
@@ -411,7 +413,7 @@ String _unescaped(String escaped) {
 final _random = Random.secure();
 
 /// A random (version 4) UUID.
-String _uuid() {
+String randomUuid() {
   final bytes = [for (var i = 0; i < 16; i++) _random.nextInt(256)];
   bytes[6] = bytes[6] & 0x0f | 0x40;
   bytes[8] = bytes[8] & 0x3f | 0x80;

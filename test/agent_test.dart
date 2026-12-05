@@ -553,6 +553,12 @@ void main() {
     expect(agent.commandsFor(dir).single.name, 'clear');
   });
 
+  test('starts a new session with the id that it was given', () async {
+    await agent.send(_session, 'Hello', fresh: true);
+    expect(sidecars.single.sent.last['session'], 'abc');
+    expect(sidecars.single.sent.last['fresh'], isTrue);
+  });
+
   group('a rewind', () {
     test('is sent with the prompt that goes on from it', () async {
       await agent.send(_session, 'Two, again', resumeAt: 's1');

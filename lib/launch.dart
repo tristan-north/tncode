@@ -10,6 +10,7 @@ class LaunchOptions {
   LaunchOptions._({
     required this.session,
     required this.project,
+    required this.newSession,
     required this.notes,
     required this.openAtTop,
     required this.screenshot,
@@ -24,6 +25,8 @@ Usage: tncode [options]
   --session=<id>|latest   Show only this session (an id or the start of one).
   --project=<name>        Open at the latest session of this project (the
                           name of its directory).
+  --new                   Open at a new session of the project that would
+                          be opened at.
   --notes=<file>          Keep the notes in this file, not the usual one.
   --top                   Open at the oldest prompt shown, not the latest.
   --screenshot=<file.png> Write a picture of the app to the file, then exit.
@@ -36,7 +39,7 @@ Usage: tncode [options]
   /// understood.
   factory LaunchOptions.parse(List<String> args) {
     String? session, project, notes, screenshot, ready;
-    var openAtTop = false;
+    var openAtTop = false, newSession = false;
     var size = const Size(1540, 880);
     var wait = Duration.zero;
     for (final arg in args) {
@@ -65,6 +68,8 @@ Usage: tncode [options]
         wait = Duration(seconds: int.parse(value!));
       } else if (arg == '--top') {
         openAtTop = true;
+      } else if (arg == '--new') {
+        newSession = true;
       } else {
         throw FormatException('cannot use argument "$arg"');
       }
@@ -72,6 +77,7 @@ Usage: tncode [options]
     return LaunchOptions._(
       session: session,
       project: project,
+      newSession: newSession,
       notes: notes,
       openAtTop: openAtTop,
       screenshot: screenshot,
@@ -87,6 +93,9 @@ Usage: tncode [options]
   /// The name of the directory of the project whose latest session to open
   /// at. Null for the session with the latest message.
   final String? project;
+
+  /// Whether to open at a new session of the project, with no prompt yet.
+  final bool newSession;
 
   /// The file the notes are kept in. Null for the usual one.
   final String? notes;

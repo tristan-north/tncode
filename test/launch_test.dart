@@ -9,6 +9,7 @@ void main() {
       final options = LaunchOptions.parse(const []);
       expect(options.session, isNull);
       expect(options.project, isNull);
+      expect(options.newSession, isFalse);
       expect(options.notes, isNull);
       expect(options.openAtTop, isFalse);
       expect(options.screenshot, isNull);
@@ -23,6 +24,7 @@ void main() {
         '--project=tncode',
         '--notes=/tmp/notes.json',
         '--top',
+        '--new',
         '--screenshot=/tmp/out.png',
         '--size=1000x2000',
         '--wait=3',
@@ -30,6 +32,7 @@ void main() {
       ]);
       expect(options.session, 'abc');
       expect(options.project, 'tncode');
+      expect(options.newSession, isTrue);
       expect(options.notes, '/tmp/notes.json');
       expect(options.openAtTop, isTrue);
       expect(options.screenshot, '/tmp/out.png');
