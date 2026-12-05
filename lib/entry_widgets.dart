@@ -486,6 +486,9 @@ class _MessageImage extends StatelessWidget {
               image.bytes,
               // Decode near display size; pasted screenshots are large.
               cacheHeight: 720,
+              // A reload can give the same image as other bytes, which are
+              // decoded afresh: the picture stays until that is done.
+              gaplessPlayback: true,
               fit: BoxFit.contain,
               alignment: Alignment.topLeft,
               errorBuilder: (_, _, _) => const Text('[image]'),
