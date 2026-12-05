@@ -19,7 +19,6 @@ import 'row_heights.dart';
 import 'session_bar.dart';
 import 'session_controller.dart';
 import 'conversation.dart';
-import 'sessions.dart';
 import 'smooth_height.dart';
 import 'status_bar.dart';
 import 'theme.dart';
@@ -33,10 +32,6 @@ class HomePage extends StatefulWidget {
   @override
   State<HomePage> createState() => _HomePageState();
 }
-
-/// Stands among the rows of a conversation for what shows that Claude is
-/// at work.
-const _workingRow = Object();
 
 class _HomePageState extends State<HomePage> {
   late final SessionController _controller;
@@ -99,27 +94,17 @@ class _HomePageState extends State<HomePage> {
   /// The search that the rows shown are of.
   String _query = '';
 
-  /// Whether the row of the wave that shows that Claude is at work was
-  /// there when the page was last built.
-  bool _workingShown = false;
-
   /// Whether the view was at its end when it last moved. One that was stays
   /// there while what is under it grows.
   bool _follow = false;
 
-  /// What tells each row that is shown from the others, and those of them
-  /// that came with the last load, with when that was: they grow from
-  /// nothing if they are built soon after.
-  List<String> _rowIds = const [];
-
-  /// What the list knows each row by, which for a row that took the place
-  /// of another is what that one was known by.
-  Map<String, String> _rowKeys = const {};
-  Set<String> _freshIds = const {};
+  /// The keys of the rows that were shown at the last load, and those of
+  /// them that came with it, with when that was: they grow from nothing if
+  /// they are built soon after.
+  Set<String> _keys = const {};
+  Set<String> _freshKeys = const {};
   DateTime _freshSince = DateTime(0);
 
-  static String _rowId(Object row) =>
-      row is Exchange ? 'heading ${row.prompt.id}' : (row as Entry).id;
   final _searchField = TextEditingController();
   final _searchFocus = FocusNode();
 
@@ -177,9 +162,7 @@ class _HomePageState extends State<HomePage> {
   /// Has the rows that are now to be shown put on the page as a
   /// conversation that is opened, at its end.
   void _open() {
-    _historyKeys = {
-      for (final row in _controller.rows) _rowKeys[_rowId(row)] ?? _rowId(row),
-    };
+    _historyKeys = {for (final row in _controller.rows) row.key};
     _opened++;
     _historyExtent = null;
     _opening = _follow = true;
@@ -190,31 +173,14 @@ class _HomePageState extends State<HomePage> {
   void _loaded(Loaded kind) {
     final options = widget.options;
     final first = kind == Loaded.first;
-    final ids = [for (final row in _controller.rows) _rowId(row)];
-    final were = _rowIds.toSet();
-    final are = ids.toSet();
-    final fresh = <String>{};
-    final keys = <String, String>{};
-    for (final (i, id) in ids.indexed) {
-      final key = _rowKeys[id];
-      if (key != null) {
-        keys[id] = key;
-      } else if (i < _rowIds.length && !are.contains(_rowIds[i])) {
-        // The row has taken the place of another, as a message does of
-        // what had come of it while Claude wrote it. It goes on from the
-        // height of that one.
-        keys[id] = _rowKeys[_rowIds[i]] ?? id;
-      } else {
-        keys[id] = id;
-        // Not the first rows of a page that had none: a list does not keep
-        // a row with no height that it starts with.
-        if (kind == Loaded.updated && were.isNotEmpty) fresh.add(id);
-      }
-    }
-    _freshIds = fresh;
-    _rowKeys = keys;
+    final keys = {for (final row in _controller.rows) row.key};
+    // Not the first rows of a page that had none: a list does not keep a
+    // row with no height that it starts with.
+    _freshKeys = kind == Loaded.updated && _keys.isNotEmpty
+        ? keys.difference(_keys)
+        : const {};
     _freshSince = DateTime.now();
-    _rowIds = ids;
+    _keys = keys;
     // A view that is at its end stays there as messages arrive; one that
     // has been scrolled back is left where it is. A session opens at its
     // end.
@@ -526,92 +492,77 @@ class _HomePageState extends State<HomePage> {
     if (rows.isEmpty) {
       return _Message('No messages contain “${_controller.query}”');
     }
-    // What shows that Claude is at work is a row of its own, under the last
-    // row of the prompt it is at work on: the one before the heading of the
-    // next prompt. The row stays when the work is done, with nothing in it,
-    // so that the room it took is given up over a moment and not at once.
-    final turn = _agent.turnFor(_controller.session);
-    final atWork = turn != null && turn.running;
-    final workFrom = turn == null
-        ? -1
-        : rows.indexWhere(
-            (r) => r is Exchange && r.prompt.id == turn.prompt.id,
-          );
-    final workNext = workFrom < 0
-        ? -1
-        : rows.indexWhere((r) => r is Exchange, workFrom + 1);
-    final workEnd = workNext < 0 ? rows.length : workNext;
-    final items = workFrom < 0
-        ? rows
-        : [...rows.take(workEnd), _workingRow, ...rows.skip(workEnd)];
-    // The wave grows from nothing when the work starts.
-    final workingFresh = workFrom >= 0 && !_workingShown;
-    _workingShown = workFrom >= 0;
     // Rows that have just come grow from nothing.
     final fresh =
         DateTime.now().difference(_freshSince) < SmoothHeight.duration * 3
-        ? _freshIds
+        ? _freshKeys
         : const <String>{};
-    String keyOf(Object row) {
-      final id = identical(row, _workingRow) ? 'working' : _rowId(row);
-      return _rowKeys[id] ?? id;
-    }
 
     // Rows of a kind are about as high as each other for the text that
     // each has to show, with what is around the text counted as so much
     // text. What is folded shows one line whatever is in it.
-    RowSort sortOf(Object row) {
-      if (row is! Entry) return (row is Exchange ? 'heading' : 'working', 1);
+    RowSort sortOf(PageRow row) {
+      final Entry entry;
+      switch (row) {
+        case HeadingRow():
+          return ('heading', 1);
+        case WorkingRow():
+          return ('working', 1);
+        case EntryRow():
+          entry = row.entry;
+      }
       final folds = const {
         EntryKind.thinking,
         EntryKind.tool,
         EntryKind.note,
-      }.contains(row.kind);
-      if (folds && !_controller.isOpen(row)) return ((row.kind, 'folded'), 1);
+      }.contains(entry.kind);
+      if (folds && !_controller.isOpen(entry)) {
+        return ((entry.kind, 'folded'), 1);
+      }
       // A call that is opened shows what went in and what came out.
-      final shown = row.kind == EntryKind.tool
-          ? (row.toolInput ?? '').length + (row.toolResult ?? '').length
-          : row.text.length;
-      return ((row.kind, row.images.length), shown + 200);
+      final shown = entry.kind == EntryKind.tool
+          ? (entry.toolInput ?? '').length + (entry.toolResult ?? '').length
+          : entry.text.length;
+      return ((entry.kind, entry.images.length), shown + 200);
     }
 
-    (Object, RowSort) measureOf(Object row) => (keyOf(row), sortOf(row));
+    (Object, RowSort) measureOf(PageRow row) => (row.key, sortOf(row));
 
     // The rows up to the last one that was there when the conversation was
     // opened are above the centre of the list, the rest below it.
     var later = 0;
-    for (final (i, row) in items.indexed) {
-      if (_historyKeys.contains(keyOf(row))) later = i + 1;
+    for (final (i, row) in rows.indexed) {
+      if (_historyKeys.contains(row.key)) later = i + 1;
     }
 
     Widget buildRow(BuildContext context, int i) {
-      final row = items[i];
-      final heading = row is Exchange;
-      final working = identical(row, _workingRow);
-      final last = i + 1 == items.length || items[i + 1] is Exchange;
+      final row = rows[i];
+      final heading = row is HeadingRow;
+      final last = i + 1 == rows.length || rows[i + 1] is HeadingRow;
       // An exchange is drawn as one panel, which is made of its rows: the
       // heading rounds the top corners and the last entry the bottom ones.
       const radius = Radius.circular(10);
       final content = Padding(
         padding: EdgeInsets.fromLTRB(14, heading ? 12 : 0, 14, last ? 10 : 0),
-        child: heading
-            ? ExchangeHeading(row)
-            : working
-            ? (atWork
-                  ? WorkingIndicator(model: turn.model, effort: turn.effort)
-                  : const SizedBox(width: double.infinity))
-            : _buildEntry(row as Entry),
+        child: switch (row) {
+          HeadingRow(:final exchange) => ExchangeHeading(exchange),
+          WorkingRow(:final turn) =>
+            turn.running
+                ? WorkingIndicator(model: turn.model, effort: turn.effort)
+                : const SizedBox(width: double.infinity),
+          EntryRow(:final entry) => _buildEntry(entry),
+        },
       );
       // The list would hand a row what the row before it at its place had
       // kept, were they not told apart: a row that came above the wave
       // would not be new to it.
       final gap = heading && i > 0 ? 22.0 : 0.0;
       return Center(
-        key: ValueKey(keyOf(row)),
+        key: ValueKey(row.key),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: conversationMaxWidth),
           child: SmoothHeight(
-            fresh: working ? workingFresh : fresh.contains(_rowId(row)),
+            fresh: fresh.contains(row.key),
             gap: gap,
             // A row above the centre that is opened keeps its top where it
             // is, as one below the centre does.
@@ -627,7 +578,7 @@ class _HomePageState extends State<HomePage> {
             // counts as what it will be and not as what it is on the way.
             child: MeasuredRow(
               heights: _heights,
-              id: keyOf(row),
+              id: row.key,
               sort: sortOf(row),
               above: gap,
               child: content,
@@ -662,7 +613,7 @@ class _HomePageState extends State<HomePage> {
                     (context, i) => buildRow(context, later - 1 - i),
                     childCount: later,
                     extentAfter: (i) => _heights.extentOf(
-                      items.take(later - 1 - i).map(measureOf),
+                      rows.take(later - 1 - i).map(measureOf),
                     ),
                   ),
                 ),
@@ -678,9 +629,9 @@ class _HomePageState extends State<HomePage> {
                 sliver: SliverList(
                   delegate: MeasuredRowsDelegate(
                     (context, i) => buildRow(context, later + i),
-                    childCount: items.length - later,
+                    childCount: rows.length - later,
                     extentAfter: (i) => _heights.extentOf(
-                      items.skip(later + i + 1).map(measureOf),
+                      rows.skip(later + i + 1).map(measureOf),
                     ),
                   ),
                 ),

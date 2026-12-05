@@ -558,4 +558,36 @@ void main() {
       ]);
     });
   });
+
+  test('a block that was seen being written is known by what showed it, and '
+      'each block by another', () {
+    Map<String, dynamic> thought(String text) => _event({
+      'type': 'content_block_delta',
+      'delta': {'type': 'thinking_delta', 'thinking': text},
+    });
+    turn
+      ..add(_start('thinking'))
+      ..add(thought('Hmm'));
+    final thinking = turn.replies.single.id;
+    turn.add(
+      _assistant([
+        {'type': 'thinking', 'thinking': 'Hmm, yes'},
+      ], uuid: 'a1'),
+    );
+    expect(turn.replies.single.id, 'a1/0');
+    expect(turn.writtenAs('a1/0'), thinking);
+
+    turn
+      ..add(_start('text'))
+      ..add(_delta('So'));
+    final text = turn.replies.last.id;
+    expect(text, isNot(thinking));
+    turn.add(_assistant([_text('So it is')], uuid: 'a2'));
+    expect(turn.writtenAs('a2/0'), text);
+
+    // A message that comes whole was not written before anyone's eyes.
+    turn.add(_assistant([_text('And more')], uuid: 'a3'));
+    expect(turn.writtenAs('a3/0'), isNull);
+    expect(turn.writtenAs(turn.prompt.id), isNull);
+  });
 }

@@ -119,6 +119,23 @@ class LiveTurn {
   /// its input.
   final _partial = StringBuffer();
 
+  /// How many blocks have been written before the one that is being
+  /// written, which numbers the entry of each while only a part has come.
+  int _partials = 0;
+
+  /// The id of the entry of the text that is being written.
+  String get _partialId => '$id/partial/$_partials';
+
+  /// For each entry of a whole block of text, by its id, the id of the
+  /// entry that showed the block while it was written.
+  final _wrote = <String, String>{};
+
+  /// The id of the entry that showed what had come of the text of the entry
+  /// with the id [entry] while Claude wrote it, which that entry has taken
+  /// the place of. Null for an entry that was not seen being written. A
+  /// tool call has one id from when it is started.
+  String? writtenAs(String entry) => _wrote[entry];
+
   /// The id and the tool of the call that is being written.
   String? _callId;
   Object? _callTool;
@@ -167,11 +184,18 @@ class LiveTurn {
         _asked = null;
         if (!_addStreamEvent(message['event']) && !waited) return false;
       case 'assistant':
+        final had = _conversation.entries.length;
         _conversation.addAssistant(message);
         // The parts of a block are followed by the block as a whole, in a
         // message of its own, which takes their place. A subagent's messages
         // come whole only, while Claude may be writing.
         if (message['parent_tool_use_id'] == null) {
+          final kind = _partialKind;
+          final whole = _conversation.entries
+              .skip(had)
+              .where((e) => e.kind == kind && kind != EntryKind.tool)
+              .firstOrNull;
+          if (whole != null) _wrote[whole.id] = _partialId;
           final inner = message['message'];
           final model = inner is Map ? inner['model'] : null;
           // A message that Claude Code wrote itself, such as an error of
@@ -290,6 +314,7 @@ class LiveTurn {
   }
 
   void _endPartial() {
+    if (_partialKind != null) _partials++;
     _partialKind = null;
     _partial.clear();
     _callId = _callTool = null;
@@ -313,7 +338,7 @@ class LiveTurn {
           whole: false,
         )
       else if (kind != null && partial.isNotEmpty)
-        Entry(kind, partial, id: '$id/partial', time: DateTime.now()),
+        Entry(kind, partial, id: _partialId, time: DateTime.now()),
       if (failure != null)
         Entry(
           EntryKind.problem,

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'agent.dart';
 import 'conversation.dart';
+import 'live_turn.dart';
 import 'paths.dart';
 import 'rewind.dart';
 import 'sessions.dart';
@@ -25,6 +26,39 @@ enum Loaded {
   /// Changed exchanges of the session that was shown, in its transcript or
   /// in what Claude is saying to a prompt sent from here.
   updated,
+}
+
+/// A row of the list of the page.
+sealed class PageRow {
+  const PageRow(this.key);
+
+  /// What tells the row from the others that are shown. A row keeps it for
+  /// as long as it is shown, and one that takes the place of another, as a
+  /// message does of what had come of it while Claude wrote it, has the key
+  /// of that one.
+  final String key;
+}
+
+/// What stands above the entries of an [exchange].
+final class HeadingRow extends PageRow {
+  HeadingRow(this.exchange) : super('heading ${exchange.prompt.id}');
+
+  final Exchange exchange;
+}
+
+final class EntryRow extends PageRow {
+  const EntryRow(this.entry, super.key);
+
+  final Entry entry;
+}
+
+/// What shows that Claude is at work on [turn], under the last entry of
+/// its exchange. The row stays when the work is done, with nothing in it,
+/// so that the room it took is given up over a moment and not at once.
+final class WorkingRow extends PageRow {
+  const WorkingRow(this.turn) : super('working');
+
+  final LiveTurn turn;
 }
 
 /// Which session is open and what of it the page shows. It reads the
@@ -120,9 +154,14 @@ class SessionController extends ChangeNotifier implements Rewinder {
   }
 
   /// What the list shows: each [Exchange] that has entries passing [query],
-  /// as its heading, followed by those entries.
-  List<Object> get rows => _rows;
-  List<Object> _rows = const [];
+  /// as its heading, followed by those entries, and by the row that shows
+  /// that Claude is at work if it is the exchange of the turn of [agent].
+  List<PageRow> get rows => _rows;
+  List<PageRow> _rows = const [];
+
+  /// The key of the row of each entry of the [exchanges], by the entry's
+  /// id.
+  Map<String, String> _keys = const {};
 
   /// How many of the [rows] are entries.
   int get entryCount => _entryCount;
@@ -378,22 +417,32 @@ class SessionController extends ChangeNotifier implements Rewinder {
         (e.toolName?.toLowerCase().contains(_query) ?? false) ||
         (e.toolInput?.toLowerCase().contains(_query) ?? false) ||
         (e.toolResult?.toLowerCase().contains(_query) ?? false);
-    final rows = <Object>[];
+    final rows = <PageRow>[];
+    final keys = <String, String>{};
     var entryCount = 0;
     final turn = agent?.turnFor(_shownSession);
     final loaded = _exchanges ?? const <Exchange>[];
     _shown = turn != null ? turn.among(loaded) : loaded;
     for (final exchange in _shown) {
-      final entries = [
-        for (final e in [exchange.prompt, ...exchange.replies])
-          if (_query.isEmpty || matches(e)) e,
-      ];
+      final entries = <EntryRow>[];
+      for (final e in [exchange.prompt, ...exchange.replies]) {
+        // An entry keeps the key that it had, and one that is new has the
+        // key of what showed it while it was written, if that was seen.
+        final written = turn?.writtenAs(e.id);
+        final key = keys[e.id] =
+            _keys[e.id] ?? (written == null ? e.id : _keys[written] ?? written);
+        if (_query.isEmpty || matches(e)) entries.add(EntryRow(e, key));
+      }
       if (entries.isEmpty) continue;
       rows
-        ..add(exchange)
+        ..add(HeadingRow(exchange))
         ..addAll(entries);
+      if (turn != null && exchange.prompt.id == turn.prompt.id) {
+        rows.add(WorkingRow(turn));
+      }
       entryCount += entries.length;
     }
+    _keys = keys;
     _rows = rows;
     _entryCount = entryCount;
   }

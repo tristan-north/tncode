@@ -4,9 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tncode/agent.dart';
-import 'package:tncode/conversation.dart';
 import 'package:tncode/session_controller.dart';
-import 'package:tncode/sessions.dart';
 import 'package:tncode/sidecar.dart';
 
 var _second = 0;
@@ -122,7 +120,7 @@ void main() {
 
   List<String> texts() => [
     for (final row in controller.rows)
-      if (row is Entry) row.text,
+      if (row is EntryRow) row.entry.text,
   ];
 
   test('opens the session with the latest message', () async {
@@ -135,7 +133,7 @@ void main() {
     expect(controller.session, endsWith('new.jsonl'));
     expect(controller.project, '/home/me/dev/other');
     expect(controller.projects, ['/home/me/dev/other', '/home/me/dev/app']);
-    expect(controller.rows.first, isA<Exchange>());
+    expect(controller.rows.first, isA<HeadingRow>());
     expect(texts(), ['two', 'ls two', 'Reply to two']);
     expect(problems, isEmpty);
   });
@@ -207,11 +205,11 @@ void main() {
     controller.query = '  LS ';
     expect(controller.query, 'ls');
     expect(texts(), ['ls one', 'ls two']);
-    expect(controller.rows.whereType<Exchange>(), hasLength(2));
+    expect(controller.rows.whereType<HeadingRow>(), hasLength(2));
 
     controller.query = 'reply to two';
     expect(texts(), ['Reply to two']);
-    expect(controller.rows.whereType<Exchange>(), hasLength(1));
+    expect(controller.rows.whereType<HeadingRow>(), hasLength(1));
 
     controller.query = 'nowhere';
     expect(controller.rows, isEmpty);
@@ -226,7 +224,7 @@ void main() {
     await start();
     expect(texts(), ['one', 'ls one', 'Reply to one', 'two']);
 
-    final tool = controller.rows.whereType<Entry>().elementAt(1);
+    final tool = controller.rows.whereType<EntryRow>().elementAt(1).entry;
     expect(controller.isOpen(tool), isFalse);
     controller.toggle(tool);
     expect(controller.isOpen(tool), isTrue);
@@ -238,7 +236,7 @@ void main() {
     expect(loads, [Loaded.first, Loaded.updated]);
     expect(texts(), ['one', 'ls one', 'Reply to one', 'two', 'Reply to two']);
     // The entries are new ones, and the tool call is still open.
-    final again = controller.rows.whereType<Entry>().elementAt(1);
+    final again = controller.rows.whereType<EntryRow>().elementAt(1).entry;
     expect(again, isNot(same(tool)));
     expect(controller.nameOf(again), (file.path, 'ls one'));
     expect(controller.isOpen(again), isTrue);
@@ -297,7 +295,7 @@ void main() {
     final reply = message('assistant', 'reply', [_text('Reply to two')]);
     sidecar!.message(call);
     expect(texts(), ['one', 'ls one', 'Reply to one', 'two', 'ls two']);
-    final tool = controller.rows.last as Entry;
+    final tool = controller.rows.whereType<EntryRow>().last.entry;
     controller.toggle(tool);
     final name = controller.nameOf(tool);
     expect(name, (controller.session, 'ls two'));
@@ -329,7 +327,7 @@ void main() {
     write('a', [jsonEncode(reply)], append: true);
     await nextLoad();
     expect(texts(), all);
-    final again = controller.rows.whereType<Entry>().elementAt(4);
+    final again = controller.rows.whereType<EntryRow>().elementAt(4).entry;
     expect(controller.nameOf(again), name);
     expect(controller.isOpen(again), isTrue);
   });
@@ -386,6 +384,100 @@ void main() {
     controller.send('four');
     await pumpEventQueue();
     expect(sidecar!.sent.single.containsKey('resumeAt'), isFalse);
+  });
+
+  test('a row keeps its key from when Claude starts to write it, and the '
+      'row of the wave comes under the turn', () async {
+    _FakeSidecar? sidecar;
+    final agent = Agent(
+      start: ({required onMessage, required onExit}) async =>
+          sidecar = _FakeSidecar(onMessage),
+    );
+    addTearDown(agent.dispose);
+    write('a', _exchange('one', cwd: root.path));
+    await start(agent: agent);
+    expect(controller.rows.whereType<WorkingRow>(), isEmpty);
+    List<String> keys() => [for (final row in controller.rows) row.key];
+    Map<String, Object?> part(Map<String, Object?> event) => {
+      'type': 'stream_event',
+      'parent_tool_use_id': null,
+      'event': event,
+    };
+    void write_(String kind, String text) {
+      sidecar!.message(
+        part({
+          'type': 'content_block_start',
+          'content_block': {'type': kind},
+        }),
+      );
+      sidecar!.message(
+        part({
+          'type': 'content_block_delta',
+          'delta': kind == 'thinking'
+              ? {'type': 'thinking_delta', 'thinking': text}
+              : {'type': 'text_delta', 'text': text},
+        }),
+      );
+    }
+
+    controller.send('two');
+    await pumpEventQueue();
+    expect(controller.rows.last, isA<WorkingRow>());
+    expect(controller.rows[controller.rows.length - 2], isA<EntryRow>());
+    final before = keys();
+
+    // The rows of what is being written come above the wave.
+    write_('thinking', 'Hmm');
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(texts().last, 'Hmm');
+    final thinking = keys()[before.length - 1];
+    expect(keys(), [...before]..insert(before.length - 1, thinking));
+
+    // The whole block has the key of what was written of it.
+    final thought = message('assistant', 'think', [
+      {'type': 'thinking', 'thinking': 'Hmm, yes'},
+    ]);
+    sidecar!.message(thought);
+    expect(texts().last, 'Hmm, yes');
+    final written = keys();
+    expect(written[before.length - 1], thinking);
+
+    // The next block is another row, with another key.
+    write_('text', 'Reply');
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(texts().last, 'Reply');
+    final text = keys()[before.length];
+    expect(keys().toSet(), hasLength(keys().length));
+    final reply = message('assistant', 'reply', [_text('Reply to two')]);
+    sidecar!.message(reply);
+    sidecar!.message({'type': 'result', 'subtype': 'success'});
+    expect(texts().last, 'Reply to two');
+    expect(keys(), [...written]..insert(before.length, text));
+    expect(controller.rows.last, isA<WorkingRow>());
+    final done = keys();
+
+    // The keys stay when the transcript holds the turn, and when the turn
+    // is no longer the last one.
+    write('a', [
+      jsonEncode(message('user', sidecar!.prompt, 'two')),
+      jsonEncode(thought),
+      jsonEncode(reply),
+    ], append: true);
+    await nextLoad();
+    expect(keys(), done);
+    sidecar!.sent.clear();
+    controller.send('three');
+    await pumpEventQueue();
+    expect(keys().take(done.length - 1), done.take(done.length - 1));
+    expect(controller.rows.whereType<WorkingRow>(), hasLength(1));
+    expect(controller.rows.last, isA<WorkingRow>());
+
+    // A search leaves the wave with the rows of its exchange that match.
+    controller.query = 'three';
+    expect(texts(), ['three']);
+    expect(controller.rows.last, isA<WorkingRow>());
+    controller.query = 'one';
+    expect(controller.rows.whereType<WorkingRow>(), isEmpty);
   });
 
   test('shows a turn in its own session alone', () async {
