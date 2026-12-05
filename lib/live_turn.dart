@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'conversation.dart';
+import 'questions.dart';
 import 'sessions.dart';
 import 'usage.dart';
 
@@ -75,6 +76,14 @@ class LiveTurn {
     _effort = nextEffort;
     return changed;
   }
+
+  /// What Claude has asked and waits to have answered. Nothing waits once
+  /// the turn is over.
+  Questions? questions;
+
+  /// What Claude expects to be said next, which it says when it has
+  /// finished.
+  String? suggestion;
 
   /// How long ago the prompt was sent.
   Duration get age => _clock.elapsed;
@@ -215,6 +224,7 @@ class LiveTurn {
       case 'result':
         _running = false;
         _asked = null;
+        questions = null;
         _endPartial();
         // An error of the API ends a turn with success, and is the text of
         // Claude's last message.
@@ -238,6 +248,7 @@ class LiveTurn {
     if (!_running) return;
     _running = false;
     _asked = null;
+    questions = null;
     _failure = failure ?? 'Claude stopped without finishing its reply';
     _endPartial();
     _stale = true;

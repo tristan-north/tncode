@@ -46,19 +46,13 @@ class Agent extends ChangeNotifier {
   String? get notice => _notice;
   String? _notice;
 
-  /// What Claude has asked in each session and waits to have answered.
-  final _questions = <String, Questions>{};
-
   /// What Claude has asked in the session at [path] and waits to have
   /// answered.
-  Questions? questionsFor(String? path) => _questions[path];
-
-  /// What Claude expects to be said next in each session.
-  final _suggestions = <String, String>{};
+  Questions? questionsFor(String? path) => _turns[path]?.questions;
 
   /// What Claude expects to be said next in the session at [path], if it
   /// has said.
-  String? suggestionFor(String? path) => _suggestions[path];
+  String? suggestionFor(String? path) => _turns[path]?.suggestion;
 
   /// How full the context of each session is, as far as it has been asked.
   final _contexts = <String, ContextUsage>{};
@@ -130,7 +124,6 @@ class Agent extends ChangeNotifier {
     (_leftBehind[session.path] ??= []).add((time, DateTime.now()));
     // The prompt that was sent last from here is one of those left behind.
     _turns.remove(session.path);
-    _suggestions.remove(session.path);
     _notifyNow();
     return true;
   }
@@ -197,7 +190,6 @@ class Agent extends ChangeNotifier {
       model: known?.model ?? _contexts[session.path]?.model,
       effort: known?.effort,
     );
-    _suggestions.remove(session.path);
     _problem = null;
     _notifyNow();
 
@@ -232,7 +224,7 @@ class Agent extends ChangeNotifier {
   /// Answers the questions of the session at [path], with the answer to
   /// each by its text.
   void answer(String? path, Map<String, String> answers) {
-    final questions = _questions.remove(path);
+    final questions = _takeQuestions(path);
     if (questions == null) return;
     _reply(questions.request, questions.answer(answers));
     _notifyNow();
@@ -240,10 +232,19 @@ class Agent extends ChangeNotifier {
 
   /// Leaves the questions of the session at [path] without an answer.
   void dismissQuestions(String? path) {
-    final questions = _questions.remove(path);
+    final questions = _takeQuestions(path);
     if (questions == null) return;
     _deny(questions.request, 'The user dismissed the question.');
     _notifyNow();
+  }
+
+  /// The questions of the session at [path], which are then no longer
+  /// waiting.
+  Questions? _takeQuestions(String? path) {
+    final turn = _turns[path];
+    final questions = turn?.questions;
+    turn?.questions = null;
+    return questions;
   }
 
   /// Stops the sidecar, and with it whatever Claude is doing.
@@ -294,7 +295,7 @@ class Agent extends ChangeNotifier {
         if (sdkMessage['type'] == 'prompt_suggestion') {
           final text = sdkMessage['suggestion'];
           if (text is! String || text.trim().isEmpty) return;
-          _suggestions[turn.session.path] = text.trim();
+          turn.suggestion = text.trim();
           return _notifyNow();
         }
         final changed = turn.add(sdkMessage);
@@ -302,7 +303,6 @@ class Agent extends ChangeNotifier {
         // writes what follows there.
         if (turn.startup != null) _resumeAt.remove(turn.session.path);
         if (!changed) return;
-        if (!turn.running) _questions.remove(turn.session.path);
         if (sdkMessage['type'] == 'stream_event') {
           _notifySoon();
         } else {
@@ -311,14 +311,16 @@ class Agent extends ChangeNotifier {
       case 'ask':
         final request = message['request'];
         if (request == null) return;
-        final questions = turn != null && message['tool'] == 'AskUserQuestion'
+        // A turn that is over has nobody to show its questions to.
+        final questions =
+            turn != null && turn.running && message['tool'] == 'AskUserQuestion'
             ? Questions.parse(request, message['input'])
             : null;
-        if (questions == null) {
+        if (turn == null || questions == null) {
           // Auto mode asks when it will no longer decide by itself.
           _deny(request, 'tncode cannot ask the user for permission yet.');
         } else {
-          _questions[turn!.session.path] = questions;
+          turn.questions = questions;
           _notifyNow();
         }
       case 'commands':
@@ -356,15 +358,11 @@ class Agent extends ChangeNotifier {
     for (final turn in _turns.values) {
       turn.end('The sidecar stopped ($reason)');
     }
-    _questions.clear();
     _notifyNow();
   }
 
   void _ended(LiveTurn? turn, String? failure) {
-    if (turn != null) {
-      turn.end(failure);
-      _questions.remove(turn.session.path);
-    }
+    turn?.end(failure);
     _notifyNow();
     // The prompt and its replies are in the context now.
     if (turn != null) loadUsage(turn.session);

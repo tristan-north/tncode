@@ -321,6 +321,24 @@ void main() {
     expect((reply['result'] as Map)['behavior'], 'deny');
   });
 
+  test('does not take the questions of a turn that is over', () async {
+    await agent.send(_session, 'Hello');
+    sidecars.single.message(_result);
+    sidecars.single.about('ask', {
+      'request': 9,
+      'tool': 'AskUserQuestion',
+      'input': {
+        'questions': [
+          {'question': 'Which colour?'},
+        ],
+      },
+    });
+    expect(agent.questionsFor(_session.path), isNull);
+    final reply = sidecars.single.sent.last;
+    expect(reply['request'], 9);
+    expect((reply['result'] as Map)['behavior'], 'deny');
+  });
+
   test(
     'a sidecar that stops ends the turn, and the next prompt starts another',
     () async {
