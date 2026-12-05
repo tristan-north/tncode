@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'annotation_highlights.dart';
 import 'annotations.dart';
+import 'text_editing.dart';
 
 /// Wraps the page so that text in a reply can be annotated. With Shift
 /// held, the word under the pointer lights up faintly, and clicking one
@@ -102,11 +103,8 @@ class _AnnotationLayerState extends State<AnnotationLayer> {
     // Shift is also held to type a capital letter, which should not light
     // up the word that the pointer was left on. Nor should the words by a
     // new annotation light up before Shift is let go.
-    final typing =
-        FocusManager.instance.primaryFocus?.context
-            ?.findAncestorWidgetOfExactType<EditableText>() !=
-        null;
-    final picking = shift && !_madeInShift && (_movedInShift || !typing);
+    final picking =
+        shift && !_madeInShift && (_movedInShift || !typingInTextField);
     if (!picking) _first = null;
     final first = _first;
     if (first == null) _reached = null;

@@ -83,7 +83,7 @@ class NodeSidecar implements Sidecar {
         .then((_) => process.exitCode)
         .then((code) {
           if (sidecar._killed) return;
-          onExit(lastLog == null ? 'exit code $code' : '$lastLog');
+          onExit(lastLog ?? 'exit code $code');
         });
     return sidecar;
   }

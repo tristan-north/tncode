@@ -7,6 +7,11 @@ const monoStyle = TextStyle(
   height: 1.35,
 );
 
+/// How wide the conversation and the box under it are at the most, and how
+/// far they stay from the sides of the page.
+const conversationMaxWidth = 960.0;
+const conversationMargin = 24.0;
+
 /// Neutral greys for the backgrounds and text, and the accent colour. The
 /// scheme made from [seedColor] tints its greys and sets near-white text on
 /// near-black; these are untinted and closer together.

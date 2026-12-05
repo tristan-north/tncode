@@ -91,6 +91,13 @@ if (!claude) {
   fatal('There is no claude on PATH. Install Claude Code, or add it to PATH.');
 }
 
+/** What every Claude Code that is started here is started with. */
+const baseOptions = {
+  pathToClaudeCodeExecutable: claude,
+  systemPrompt: { type: 'preset', preset: 'claude_code' },
+  stderr: (data) => process.stderr.write(data),
+};
+
 const here = dirname(fileURLToPath(import.meta.url));
 
 /** The version that `claude --version` prints, or null. */
@@ -216,13 +223,11 @@ async function send({ prompt, text, images = [], cwd, session, resumeAt }) {
         cwd,
         resume: session ?? undefined,
         resumeSessionAt: resumeAt ?? undefined,
-        pathToClaudeCodeExecutable: claude,
+        ...baseOptions,
         permissionMode: 'auto',
-        systemPrompt: { type: 'preset', preset: 'claude_code' },
         includePartialMessages: true,
         promptSuggestions: true,
         canUseTool,
-        stderr: (data) => process.stderr.write(data),
       },
     });
     queries.add(running);
@@ -265,9 +270,7 @@ async function askClaudeCode(options, ask) {
     running = query({
       prompt: noPrompt(),
       options: {
-        pathToClaudeCodeExecutable: claude,
-        systemPrompt: { type: 'preset', preset: 'claude_code' },
-        stderr: (data) => process.stderr.write(data),
+        ...baseOptions,
         ...options,
       },
     });
@@ -305,21 +308,26 @@ async function usage({ cwd, session }) {
     // A session that is resumed is written to when Claude Code stops, unless
     // it is told to keep nothing.
     { cwd, resume: session, persistSession: false },
-    async (running) => ({
-      // The summary is made from what the session holds. The whole of it
-      // would have Claude count the tokens.
-      context: await orNull(running.getContextUsage({ detail: 'summary' })),
-      // The SDK says that this method will change. Without the behaviours,
-      // which are not shown, no transcripts are read for it.
-      usage: await orNull(
-        running.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
-          skipBehaviors: true,
-        }),
-      ),
-      // The SDK does not declare this method, so it may be gone from a
-      // later version.
-      settings: await orNull(Promise.resolve(running.getSettings?.() ?? null)),
-    }),
+    async (running) => {
+      // The three are asked at once, so that Claude Code runs no longer than
+      // the slowest of them takes.
+      const [context, usage, settings] = await Promise.all([
+        // The summary is made from what the session holds. The whole of it
+        // would have Claude count the tokens.
+        orNull(running.getContextUsage({ detail: 'summary' })),
+        // The SDK says that this method will change. Without the behaviours,
+        // which are not shown, no transcripts are read for it.
+        orNull(
+          running.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+            skipBehaviors: true,
+          }),
+        ),
+        // The SDK does not declare this method, so it may be gone from a
+        // later version.
+        orNull(Promise.resolve(running.getSettings?.() ?? null)),
+      ]);
+      return { context, usage, settings };
+    },
   );
   emit({
     type: 'usage',

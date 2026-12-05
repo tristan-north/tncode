@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'format.dart';
+
 /// The entries of a conversation, made from its messages. A message has the
 /// same form in a transcript as when the Agent SDK passes it on, so both are
 /// read here.
@@ -374,7 +376,7 @@ Entry toolCall({
 /// A command or a prompt is long, and is written before the words that say
 /// what it is for. So a call that is not [whole] yet is not summed up by
 /// either: it has no line until those words come.
-String _toolSummary(Object? input, {bool whole = true}) {
+String _toolSummary(Object? input, {required bool whole}) {
   if (input is! Map) return '';
   for (final key in [
     'description',
@@ -388,7 +390,7 @@ String _toolSummary(Object? input, {bool whole = true}) {
   ]) {
     final value = input[key];
     if (value is String && value.isNotEmpty) {
-      return value.replaceAll(RegExp(r'\s+'), ' ');
+      return oneLine(value);
     }
   }
   return whole ? input.values.whereType<String>().firstOrNull ?? '' : '';

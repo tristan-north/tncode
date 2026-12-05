@@ -41,8 +41,17 @@ class LiveTurn {
   late final Entry prompt;
 
   /// What has come back, the oldest first.
-  List<Entry> get replies => _replies;
+  List<Entry> get replies {
+    if (_stale) _update();
+    return _replies;
+  }
+
   List<Entry> _replies = const [];
+
+  /// Whether more has come since [_replies] was made. Text comes many times
+  /// between two times that the replies are read, so they are made when
+  /// they are read.
+  bool _stale = false;
 
   /// False once Claude has finished, or cannot go on.
   bool get running => _running;
@@ -119,20 +128,20 @@ class LiveTurn {
   List<Exchange> among(List<Exchange> transcript) {
     final at = transcript.indexWhere((e) => e.prompt.id == prompt.id);
     if (at < 0) {
-      final own = Exchange(session, prompt, replies: _replies);
+      final own = Exchange(session, prompt, replies: replies);
       // After the exchanges that were there when it was sent.
       final next = transcript.indexWhere((e) => e.time.isAfter(own.time));
       return [...transcript]..insert(next < 0 ? transcript.length : next, own);
     }
     final held = transcript[at];
-    final own = {for (final reply in _replies) reply.id: reply};
+    final own = {for (final reply in replies) reply.id: reply};
     final heldIds = {for (final reply in held.replies) reply.id};
     final merged = Exchange(
       session,
       held.prompt,
       replies: [
         for (final reply in held.replies) own[reply.id] ?? reply,
-        for (final reply in _replies)
+        for (final reply in replies)
           if (!heldIds.contains(reply.id)) reply,
       ],
     );
@@ -219,7 +228,7 @@ class LiveTurn {
       default:
         return false;
     }
-    _update();
+    _stale = true;
     return true;
   }
 
@@ -231,7 +240,7 @@ class LiveTurn {
     _asked = null;
     _failure = failure ?? 'Claude stopped without finishing its reply';
     _endPartial();
-    _update();
+    _stale = true;
   }
 
   bool _addStreamEvent(Object? event) {
@@ -282,6 +291,7 @@ class LiveTurn {
   }
 
   void _update() {
+    _stale = false;
     final kind = _partialKind;
     final partial = _partial.toString().trim();
     final failure = _failure;

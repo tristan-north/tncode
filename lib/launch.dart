@@ -7,14 +7,14 @@ import 'package:material_ui/material_ui.dart';
 /// What the command line asks the app to open, and whether to write a
 /// screenshot of it and exit.
 class LaunchOptions {
-  LaunchOptions({
-    this.session,
-    this.project,
-    this.notes,
-    this.openAtTop = false,
-    this.screenshot,
-    this.size = const Size(1540, 880),
-    this.wait = Duration.zero,
+  LaunchOptions._({
+    required this.session,
+    required this.project,
+    required this.notes,
+    required this.openAtTop,
+    required this.screenshot,
+    required this.size,
+    required this.wait,
   });
 
   static const usage = '''
@@ -65,7 +65,7 @@ Usage: tncode [options]
         throw FormatException('cannot use argument "$arg"');
       }
     }
-    return LaunchOptions(
+    return LaunchOptions._(
       session: session,
       project: project,
       notes: notes,

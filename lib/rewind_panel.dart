@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'command_menu.dart';
+import 'format.dart';
 import 'rewind.dart';
 import 'sessions.dart';
 import 'theme.dart';
@@ -67,15 +69,7 @@ class _RewindPanelState extends State<RewindPanel> {
   }
 
   void _showPicked() {
-    if (!mounted || !_scroll.hasClients) return;
-    final position = _scroll.position;
-    final top = _picked * _rowHeight;
-    final bottom = top + _rowHeight;
-    if (top < position.pixels) {
-      _scroll.jumpTo(top);
-    } else if (bottom > position.pixels + position.viewportDimension) {
-      _scroll.jumpTo(bottom - position.viewportDimension);
-    }
+    if (mounted) revealRow(_scroll, _picked, _rowHeight);
   }
 
   void _move(int step) {
@@ -204,21 +198,14 @@ class _PointLine extends StatelessWidget {
   final RewindPoint point;
   final bool picked;
 
-  static String _two(int n) => n.toString().padLeft(2, '0');
-
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final time = point.time;
-    final now = DateTime.now();
-    final today =
-        time != null &&
-        time.year == now.year &&
-        time.month == now.month &&
-        time.day == now.day;
+    final today = DateUtils.isSameDay(time, DateTime.now());
     final images = point.images;
     final text = [
-      point.text.replaceAll(RegExp(r'\s+'), ' ').trim(),
+      oneLine(point.text).trim(),
       if (images > 0) '[$images ${images == 1 ? 'image' : 'images'}]',
     ].where((part) => part.isNotEmpty).join(' ');
     return Row(
@@ -228,8 +215,8 @@ class _PointLine extends StatelessWidget {
           child: Text(
             time == null
                 ? ''
-                : '${today ? '' : '${_two(time.day)}/${_two(time.month)} '}'
-                      '${_two(time.hour)}:${_two(time.minute)}',
+                : '${today ? '' : '${twoDigits(time.day)}/${twoDigits(time.month)} '}'
+                      '${hourMinute(time)}',
             style: monoStyle.copyWith(
               fontSize: 11,
               color: colors.onSurfaceVariant,

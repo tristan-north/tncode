@@ -44,6 +44,10 @@ class _WorkingIndicatorState extends State<WorkingIndicator>
     final effort = widget.effort?.trim() ?? '';
     final effortLabel = effort.isEmpty ? null : effort;
     final hasLabel = modelName != null || effortLabel != null;
+    final strong = TextStyle(
+      color: colors.tertiary.withValues(alpha: 0.88),
+      fontWeight: FontWeight.w500,
+    );
 
     final wave = Positioned.fill(
       child: CustomPaint(
@@ -83,15 +87,7 @@ class _WorkingIndicatorState extends State<WorkingIndicator>
                             TextSpan(
                               children: [
                                 if (modelName != null)
-                                  TextSpan(
-                                    text: modelName,
-                                    style: TextStyle(
-                                      color: colors.tertiary.withValues(
-                                        alpha: 0.88,
-                                      ),
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
+                                  TextSpan(text: modelName, style: strong),
                                 if (modelName != null && effortLabel != null)
                                   TextSpan(
                                     text: '  ·  ',
@@ -102,15 +98,7 @@ class _WorkingIndicatorState extends State<WorkingIndicator>
                                     ),
                                   ),
                                 if (effortLabel != null)
-                                  TextSpan(
-                                    text: effortLabel,
-                                    style: TextStyle(
-                                      color: colors.tertiary.withValues(
-                                        alpha: 0.88,
-                                      ),
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
+                                  TextSpan(text: effortLabel, style: strong),
                               ],
                             ),
                             maxLines: 1,
@@ -156,26 +144,19 @@ String formatModelName(String model) {
   String capitalize(String word) =>
       word.isEmpty ? word : '${word[0].toUpperCase()}${word.substring(1)}';
 
+  String versioned(String family, String major, String? minor) =>
+      '${capitalize(family)} $major${minor == null ? '' : '.$minor'}';
+
+  id = id.toLowerCase();
   String? formatted;
-  final modern = RegExp(r'^claude-([a-z]+)-(\d+)(?:-(\d+))?$')
-      .firstMatch(id.toLowerCase());
+  final modern = RegExp(r'^claude-([a-z]+)-(\d+)(?:-(\d+))?$').firstMatch(id);
+  final legacy = RegExp(r'^claude-(\d+)(?:-(\d+))?-([a-z]+)$').firstMatch(id);
   if (modern != null) {
-    final family = capitalize(modern.group(1)!);
-    final major = modern.group(2)!;
-    final minor = modern.group(3);
-    formatted = minor == null ? '$family $major' : '$family $major.$minor';
-  } else {
-    final legacy = RegExp(r'^claude-(\d+)(?:-(\d+))?-([a-z]+)$')
-        .firstMatch(id.toLowerCase());
-    if (legacy != null) {
-      final major = legacy.group(1)!;
-      final minor = legacy.group(2);
-      final family = capitalize(legacy.group(3)!);
-      formatted = minor == null ? '$family $major' : '$family $major.$minor';
-    } else if (RegExp(r'^(opus|sonnet|haiku|fable)$')
-        .hasMatch(id.toLowerCase())) {
-      formatted = capitalize(id.toLowerCase());
-    }
+    formatted = versioned(modern[1]!, modern[2]!, modern[3]);
+  } else if (legacy != null) {
+    formatted = versioned(legacy[3]!, legacy[1]!, legacy[2]);
+  } else if (RegExp(r'^(opus|sonnet|haiku|fable)$').hasMatch(id)) {
+    formatted = capitalize(id);
   }
 
   final name = formatted ?? model.trim();

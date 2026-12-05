@@ -44,15 +44,8 @@ class _CommandMenuState extends State<CommandMenu> {
   }
 
   void _showSelected() {
-    if (!mounted || !_scroll.hasClients) return;
-    final position = _scroll.position;
-    final top = widget.selected * _rowHeight;
-    final bottom = top + _rowHeight + 2 * _padding;
-    if (top < position.pixels) {
-      _scroll.jumpTo(top);
-    } else if (bottom > position.pixels + position.viewportDimension) {
-      _scroll.jumpTo(bottom - position.viewportDimension);
-    }
+    if (!mounted) return;
+    revealRow(_scroll, widget.selected, _rowHeight, padding: 2 * _padding);
   }
 
   @override
@@ -134,5 +127,25 @@ class _CommandMenuState extends State<CommandMenu> {
         ),
       ),
     );
+  }
+}
+
+/// Scrolls a list whose rows are all [rowHeight] high, and which has
+/// [padding] around them in all, as far as it takes for the row at [index]
+/// to be seen.
+void revealRow(
+  ScrollController scroll,
+  int index,
+  double rowHeight, {
+  double padding = 0,
+}) {
+  if (!scroll.hasClients) return;
+  final position = scroll.position;
+  final top = index * rowHeight;
+  final bottom = top + rowHeight + padding;
+  if (top < position.pixels) {
+    scroll.jumpTo(top);
+  } else if (bottom > position.pixels + position.viewportDimension) {
+    scroll.jumpTo(bottom - position.viewportDimension);
   }
 }

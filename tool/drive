@@ -44,16 +44,8 @@ case "$1" in
   changes | frames) "$@"; exit ;;
 esac
 
-app="$(dirname "$0")/../build/linux/x64/${TNCODE_BUILD:-debug}/bundle/tncode"
-
-exec 3< <(exec Xvfb -displayfd 1 -screen 0 1920x1200x24 -nolisten tcp 2>/dev/null)
-xvfb=$!
+. "$(dirname "$0")/xvfb.sh"
 trap 'kill $pid "$xvfb" 2>/dev/null' EXIT
-if ! read -r display <&3; then
-  echo "tool/drive: Xvfb did not start (is xorg-x11-server-Xvfb installed?)" >&2
-  exit 1
-fi
-export DISPLAY=":$display" GDK_BACKEND=x11
 
 # The script is read before the app starts, which would otherwise inherit
 # standard input.

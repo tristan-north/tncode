@@ -249,6 +249,11 @@ class Agent extends ChangeNotifier {
   /// Stops the sidecar, and with it whatever Claude is doing.
   void stop() {
     _sidecar?.kill();
+    _forgetSidecar();
+  }
+
+  /// What was asked of the sidecar that is gone will not be answered.
+  void _forgetSidecar() {
     _sidecar = null;
     _starting = null;
     _commandsAsked.clear();
@@ -317,8 +322,8 @@ class Agent extends ChangeNotifier {
           _notifyNow();
         }
       case 'commands':
-        _commandsAsked.remove(message['cwd']);
         final cwd = message['cwd'];
+        _commandsAsked.remove(cwd);
         final commands = message['commands'];
         if (cwd is! String || commands is! List) return;
         _commands[cwd] = SlashCommand.parseAll(commands);
@@ -339,19 +344,13 @@ class Agent extends ChangeNotifier {
         if (turn.applySettings(settings)) _notifyNow();
       case 'done':
         _ended(turn, null);
-        // The prompt and its replies are in the context now.
-        if (turn != null) loadUsage(turn.session);
       case 'error':
         _ended(turn, '${message['message']}');
-        if (turn != null) loadUsage(turn.session);
     }
   }
 
   void _exited(String reason) {
-    _sidecar = null;
-    _starting = null;
-    _commandsAsked.clear();
-    _usageAsked.clear();
+    _forgetSidecar();
     // A sidecar that could not start has said why before it stopped.
     _problem ??= 'The sidecar stopped ($reason). Sending starts it again.';
     for (final turn in _turns.values) {
@@ -362,9 +361,13 @@ class Agent extends ChangeNotifier {
   }
 
   void _ended(LiveTurn? turn, String? failure) {
-    turn?.end(failure);
-    if (turn != null) _questions.remove(turn.session.path);
+    if (turn != null) {
+      turn.end(failure);
+      _questions.remove(turn.session.path);
+    }
     _notifyNow();
+    // The prompt and its replies are in the context now.
+    if (turn != null) loadUsage(turn.session);
   }
 
   void _reply(Object request, Map<String, Object?> result) =>

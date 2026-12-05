@@ -12,6 +12,7 @@ import 'question_panel.dart';
 import 'rewind.dart';
 import 'rewind_panel.dart';
 import 'sessions.dart';
+import 'text_editing.dart';
 import 'theme.dart';
 
 /// The box at the bottom of the page that a prompt to Claude is typed in.
@@ -43,7 +44,7 @@ class Composer extends StatefulWidget {
     required this.projectDir,
     required this.canSend,
     required this.onSend,
-    this.rewinder,
+    required this.rewinder,
   });
 
   final Agent agent;
@@ -62,8 +63,8 @@ class Composer extends StatefulWidget {
   /// files.
   final void Function(String text, List<Uint8List> images) onSend;
 
-  /// What `/rewind` is done with. Without it, the command is not offered.
-  final Rewinder? rewinder;
+  /// What `/rewind` is done with.
+  final Rewinder rewinder;
 
   /// The command that rewinds, which Claude Code does not have for the SDK.
   static const rewindCommand = SlashCommand(
@@ -93,6 +94,11 @@ class _ComposerState extends State<Composer> {
     HardwareKeyboard.instance.addHandler(_typedElsewhere);
     // The box takes the keyboard when it appears. Its autofocus would not
     // do: the page asks first, for its shortcuts.
+    _focusSoon();
+  }
+
+  /// Gives the box the keyboard once it is there, after this frame.
+  void _focusSoon() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focus.requestFocus();
     });
@@ -142,21 +148,8 @@ class _ComposerState extends State<Composer> {
     // The box is not there while questions or a rewind are in its place.
     if (_focus.context == null || _focus.hasFocus) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
-    final typing =
-        FocusManager.instance.primaryFocus?.context
-            ?.findAncestorWidgetOfExactType<EditableText>() !=
-        null;
-    if (typing) return false;
-    final value = _field.value;
-    final selection = value.selection.isValid
-        ? value.selection
-        : TextSelection.collapsed(offset: value.text.length);
-    _field.value = TextEditingValue(
-      text: value.text.replaceRange(selection.start, selection.end, character),
-      selection: TextSelection.collapsed(
-        offset: selection.start + character.length,
-      ),
-    );
+    if (typingInTextField) return false;
+    _field.insert(character);
     _focus.requestFocus();
     return true;
   }
@@ -191,8 +184,7 @@ class _ComposerState extends State<Composer> {
     final commands = widget.agent.commandsFor(widget.projectDir);
     return matchingCommands([
       ...commands,
-      if (widget.rewinder != null &&
-          !commands.any((c) => c.name == Composer.rewindCommand.name))
+      if (!commands.any((c) => c.name == Composer.rewindCommand.name))
         Composer.rewindCommand,
     ], query);
   }
@@ -205,16 +197,9 @@ class _ComposerState extends State<Composer> {
   /// again.
   void _rewound(RewindPoint? point) {
     setState(() => _rewinding = false);
-    if (point != null) {
-      _field.value = TextEditingValue(
-        text: point.text,
-        selection: TextSelection.collapsed(offset: point.text.length),
-      );
-    }
+    if (point != null) _field.setTextAtEnd(point.text);
     // The box that comes back is a new one.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focus.requestFocus();
-    });
+    _focusSoon();
   }
 
   void _agentChanged() => setState(() {});
@@ -243,13 +228,8 @@ class _ComposerState extends State<Composer> {
   }
 
   /// Puts [command] in the box, with a space after it for what it takes.
-  void _complete(SlashCommand command) {
-    final text = '/${command.name} ';
-    _field.value = TextEditingValue(
-      text: text,
-      selection: TextSelection.collapsed(offset: text.length),
-    );
-  }
+  void _complete(SlashCommand command) =>
+      _field.setTextAtEnd('/${command.name} ');
 
   void _completePicked() => _complete(_offered[_picked]);
 
@@ -288,7 +268,7 @@ class _ComposerState extends State<Composer> {
     if (_field.text.isNotEmpty || _images.isNotEmpty) {
       _field.clear();
       setState(() => _images = const []);
-    } else if (widget.rewinder != null && widget.canSend) {
+    } else if (widget.canSend) {
       setState(() => _rewinding = true);
     }
     return KeyEventResult.handled;
@@ -298,7 +278,7 @@ class _ComposerState extends State<Composer> {
     final text = _field.text.trim();
     // Enter in an empty box does not send the suggestion.
     if (text.isEmpty && _images.isEmpty || !widget.canSend) return;
-    if (widget.rewinder != null && text == '/${Composer.rewindCommand.name}') {
+    if (text == '/${Composer.rewindCommand.name}') {
       _field.clear();
       setState(() => _rewinding = true);
       return;
@@ -320,16 +300,7 @@ class _ComposerState extends State<Composer> {
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
     if (!mounted) return;
     if (text != null && text.isNotEmpty) {
-      final value = _field.value;
-      final selection = value.selection.isValid
-          ? value.selection
-          : TextSelection.collapsed(offset: value.text.length);
-      _field.value = TextEditingValue(
-        text: value.text.replaceRange(selection.start, selection.end, text),
-        selection: TextSelection.collapsed(
-          offset: selection.start + text.length,
-        ),
-      );
+      _field.insert(text);
       return;
     }
     Uint8List? image;
@@ -349,11 +320,7 @@ class _ComposerState extends State<Composer> {
 
   void _takeSuggestion() {
     final suggestion = _suggestion;
-    if (suggestion == null) return;
-    _field.value = TextEditingValue(
-      text: suggestion,
-      selection: TextSelection.collapsed(offset: suggestion.length),
-    );
+    if (suggestion != null) _field.setTextAtEnd(suggestion);
   }
 
   @override
@@ -369,11 +336,7 @@ class _ComposerState extends State<Composer> {
     final questions = agent.questionsFor(widget.session);
     // The box that comes back when the questions are answered is a new one,
     // which takes the keyboard as the first did.
-    if (_asked && questions == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focus.requestFocus();
-      });
-    }
+    if (_asked && questions == null) _focusSoon();
     _asked = questions != null;
     return Material(
       color: colors.surfaceContainerLow,
@@ -381,10 +344,15 @@ class _ComposerState extends State<Composer> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+            padding: const EdgeInsets.symmetric(
+              horizontal: conversationMargin,
+              vertical: 10,
+            ),
             child: Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 960),
+                constraints: const BoxConstraints(
+                  maxWidth: conversationMaxWidth,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -416,8 +384,8 @@ class _ComposerState extends State<Composer> {
                             agent.answer(widget.session, answers),
                         onDismiss: () => agent.dismissQuestions(widget.session),
                       )
-                    else if (_rewinding && widget.rewinder != null)
-                      RewindPanel(rewinder: widget.rewinder!, onDone: _rewound)
+                    else if (_rewinding)
+                      RewindPanel(rewinder: widget.rewinder, onDone: _rewound)
                     else
                       _buildField(suggestion, empty),
                     if (turn != null)

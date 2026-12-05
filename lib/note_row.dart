@@ -3,22 +3,15 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'notes.dart';
+import 'text_editing.dart';
 
 /// What Shift+Enter does in a box where Enter alone ends the typing: breaks
 /// the line where the cursor is, in place of any text that is selected.
 Map<ShortcutActivator, VoidCallback> lineBreakBinding(
   TextEditingController field,
 ) => {
-  const SingleActivator(LogicalKeyboardKey.enter, shift: true): () {
-    final value = field.value;
-    final selection = value.selection;
-    final start = selection.isValid ? selection.start : value.text.length;
-    final end = selection.isValid ? selection.end : value.text.length;
-    field.value = TextEditingValue(
-      text: value.text.replaceRange(start, end, '\n'),
-      selection: TextSelection.collapsed(offset: start + 1),
-    );
-  },
+  const SingleActivator(LogicalKeyboardKey.enter, shift: true): () =>
+      field.insert('\n'),
 };
 
 /// The colour of the outline that a note has for a moment when it has been

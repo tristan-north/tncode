@@ -21,6 +21,7 @@ import 'conversation.dart';
 import 'sessions.dart';
 import 'smooth_height.dart';
 import 'status_bar.dart';
+import 'theme.dart';
 import 'working_indicator.dart';
 
 class HomePage extends StatefulWidget {
@@ -93,7 +94,7 @@ class _HomePageState extends State<HomePage> {
   /// The search that the rows shown are of.
   String _query = '';
 
-  /// Whether the row of the lights that show that Claude is at work was
+  /// Whether the row of the wave that shows that Claude is at work was
   /// there when the page was last built.
   bool _workingShown = false;
 
@@ -327,7 +328,7 @@ class _HomePageState extends State<HomePage> {
                   children: [_buildHeader(), if (_searching) _buildSearchBar()],
                 ),
               ),
-              if (_controller.sessions.isNotEmpty) ...[
+              if (_controller.sessions.isNotEmpty)
                 Material(
                   color: colors.surfaceContainerLow,
                   child: SessionBar(
@@ -336,7 +337,6 @@ class _HomePageState extends State<HomePage> {
                     onSelected: _controller.selectSession,
                   ),
                 ),
-              ],
               Expanded(
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -567,7 +567,7 @@ class _HomePageState extends State<HomePage> {
     final items = workFrom < 0
         ? rows
         : [...rows.take(workEnd), _workingRow, ...rows.skip(workEnd)];
-    // The lights grow from nothing when the work starts.
+    // The wave grows from nothing when the work starts.
     final workingFresh = workFrom >= 0 && !_workingShown;
     _workingShown = workFrom >= 0;
     // Rows that have just come grow from nothing.
@@ -606,12 +606,12 @@ class _HomePageState extends State<HomePage> {
             : _buildEntry(row as Entry),
       );
       // The list would hand a row what the row before it at its place had
-      // kept, were they not told apart: a row that came above the lights
+      // kept, were they not told apart: a row that came above the wave
       // would not be new to it.
       return Center(
         key: ValueKey(keyOf(row)),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 960),
+          constraints: const BoxConstraints(maxWidth: conversationMaxWidth),
           child: SmoothHeight(
             fresh: working ? workingFresh : fresh.contains(_rowId(row)),
             gap: heading && i > 0 ? 22 : 0,
@@ -645,7 +645,12 @@ class _HomePageState extends State<HomePage> {
             slivers: [
               SliverPadding(
                 key: _historyKey,
-                padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+                padding: const EdgeInsets.fromLTRB(
+                  conversationMargin,
+                  12,
+                  conversationMargin,
+                  0,
+                ),
                 sliver: SliverList.builder(
                   itemCount: later,
                   itemBuilder: (context, i) => buildRow(context, later - 1 - i),
@@ -653,7 +658,12 @@ class _HomePageState extends State<HomePage> {
               ),
               SliverPadding(
                 key: _laterKey,
-                padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                padding: const EdgeInsets.fromLTRB(
+                  conversationMargin,
+                  0,
+                  conversationMargin,
+                  12,
+                ),
                 sliver: SliverList.builder(
                   itemCount: items.length - later,
                   itemBuilder: (context, i) => buildRow(context, later + i),

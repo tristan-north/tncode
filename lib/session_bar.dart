@@ -61,68 +61,59 @@ class _SessionButton extends StatelessWidget {
     final color = projectColor(session.projectDir);
     return Tooltip(
       message: '${session.title}\n${shortenHome(session.projectDir)}',
-      child: Builder(
-        builder: (context) => OutlinedButton(
-          onPressed: onPressed,
-          style: OutlinedButton.styleFrom(
-            foregroundColor: active
-                ? colors.onSurface
-                : colors.onSurfaceVariant,
-            backgroundColor: active ? colors.surfaceContainerHighest : null,
-            side: BorderSide(
-              color: active ? colors.outline : colors.outlineVariant,
-            ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(6),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            // The compact density of a desktop would take the padding above
-            // and below away.
-            visualDensity: VisualDensity.standard,
-            minimumSize: Size.zero,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      child: OutlinedButton(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: active ? colors.onSurface : colors.onSurfaceVariant,
+          backgroundColor: active ? colors.surfaceContainerHighest : null,
+          side: BorderSide(
+            color: active ? colors.outline : colors.outlineVariant,
           ),
-          // The buttons share the bar's width equally, and each one's text
-          // starts at its left edge.
-          child: Align(
-            alignment: Alignment.centerLeft,
-            heightFactor: 1,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 1,
-                  ),
-                  decoration: ShapeDecoration(
-                    color: color,
-                    shape: const StadiumBorder(),
-                  ),
-                  child: Text(
-                    projectName(session.projectDir),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: monoStyle.copyWith(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: colors.surface,
-                    ),
-                  ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          // The compact density of a desktop would take the padding above
+          // and below away.
+          visualDensity: VisualDensity.standard,
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        // The buttons share the bar's width equally, and each one's text
+        // starts at its left edge.
+        child: Align(
+          alignment: Alignment.centerLeft,
+          heightFactor: 1,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                decoration: ShapeDecoration(
+                  color: color,
+                  shape: const StadiumBorder(),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  session.title,
+                child: Text(
+                  projectName(session.projectDir),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  style: monoStyle.copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: colors.surface,
                   ),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                session.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+            ],
           ),
         ),
       ),

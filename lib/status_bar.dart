@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'format.dart';
 import 'git.dart';
 import 'theme.dart';
 import 'usage.dart';
@@ -305,12 +306,10 @@ String _when(DateTime time) {
     'Saturday',
     'Sunday',
   ];
-  final now = DateTime.now();
-  final today =
-      time.year == now.year && time.month == now.month && time.day == now.day;
-  final clock =
-      '${'${time.hour}'.padLeft(2, '0')}:${'${time.minute}'.padLeft(2, '0')}';
-  return today ? 'at $clock' : 'on ${days[time.weekday - 1]} at $clock';
+  final clock = hourMinute(time);
+  return DateUtils.isSameDay(time, DateTime.now())
+      ? 'at $clock'
+      : 'on ${days[time.weekday - 1]} at $clock';
 }
 
 /// How much of something is used, as its name and a part of 100. The part

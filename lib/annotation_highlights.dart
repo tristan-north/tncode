@@ -121,20 +121,18 @@ class _AnnotatableState extends State<Annotatable>
   Color _colorOf(Annotation annotation) {
     final board = widget.board;
     final lit = annotation == board.open || annotation == board.hovered;
-    final opacity = lit ? _litOpacity : _opacity;
+    final rest = (lit ? brightHighlightColor : highlightColor).withValues(
+      alpha: lit ? _litOpacity : _opacity,
+    );
     if (_flash.isAnimating && identical(annotation, _flashed)) {
       final faded = Curves.easeOut.transform(_flash.value);
       return Color.lerp(
         brightHighlightColor.withValues(alpha: _flashOpacity),
-        (lit ? brightHighlightColor : highlightColor).withValues(
-          alpha: opacity,
-        ),
+        rest,
         faded,
       )!;
     }
-    return (lit ? brightHighlightColor : highlightColor).withValues(
-      alpha: opacity,
-    );
+    return rest;
   }
 
   @override
@@ -331,7 +329,8 @@ class _RenderHighlights extends RenderProxyBox {
   /// The start and the end of the word drawn at [point]. A word is what
   /// stands between two spaces, punctuation included.
   (int, int)? wordAt(Offset point) {
-    bool isSpace(String character) => character.trim().isEmpty;
+    // Most of the replies are not under the pointer.
+    if (!(Offset.zero & size).contains(point)) return null;
     for (final piece in _pieces()) {
       if (piece.clip?.contains(point) == false) continue;
       final paragraph = piece.paragraph;
@@ -343,14 +342,8 @@ class _RenderHighlights extends RenderProxyBox {
       // either.
       for (final index in [at, at - 1]) {
         if (index < piece.from || index >= piece.to) continue;
-        if (isSpace(text[index])) continue;
-        var start = index, end = index + 1;
-        while (start > piece.from && !isSpace(text[start - 1])) {
-          start--;
-        }
-        while (end < piece.to && !isSpace(text[end])) {
-          end++;
-        }
+        if (_isSpace(text[index])) continue;
+        final (start, end) = _wordBounds(piece, index);
         final boxes = paragraph.getBoxesForSelection(
           TextSelection(baseOffset: start, extentOffset: end),
           boxHeightStyle: BoxHeightStyle.max,
@@ -433,22 +426,31 @@ class _RenderHighlights extends RenderProxyBox {
   /// paragraph's text, or the first one found from there by going on in
   /// [direction], which is 1 or -1.
   (int, int)? _wordFrom(_Piece piece, int index, int direction) {
-    bool isSpace(String character) => character.trim().isEmpty;
     final text = piece.text;
     var at = index.clamp(piece.from, piece.to - 1);
-    while (isSpace(text[at])) {
+    while (_isSpace(text[at])) {
       at += direction;
       if (at < piece.from || at >= piece.to) return null;
     }
-    var start = at, end = at + 1;
-    while (start > piece.from && !isSpace(text[start - 1])) {
-      start--;
-    }
-    while (end < piece.to && !isSpace(text[end])) {
-      end++;
-    }
+    final (start, end) = _wordBounds(piece, at);
     final shift = piece.offset - piece.from;
     return (start + shift, end + shift);
+  }
+
+  static bool _isSpace(String character) => character.trim().isEmpty;
+
+  /// The start and the end, in the text of [piece]'s paragraph, of the word
+  /// that the character at [index] is in.
+  static (int, int) _wordBounds(_Piece piece, int index) {
+    final text = piece.text;
+    var start = index, end = index + 1;
+    while (start > piece.from && !_isSpace(text[start - 1])) {
+      start--;
+    }
+    while (end < piece.to && !_isSpace(text[end])) {
+      end++;
+    }
+    return (start, end);
   }
 
   /// Where the text between [start] and [end] is drawn. Each box is as tall

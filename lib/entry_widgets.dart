@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'annotation_highlights.dart';
 import 'annotations.dart';
+import 'format.dart';
 import 'markdown.dart';
 import 'conversation.dart';
 import 'sessions.dart';
@@ -382,7 +383,7 @@ class _MessageCard extends StatelessWidget {
                       const Spacer(),
                       if (time != null)
                         Text(
-                          _hourMinute(time!),
+                          hourMinute(time!),
                           style: monoStyle.copyWith(
                             fontSize: 11,
                             color: colors.onSurfaceVariant,
@@ -615,11 +616,8 @@ class _CodeBox extends StatelessWidget {
   }
 }
 
-String _two(int n) => n.toString().padLeft(2, '0');
-
-String _date(DateTime t) => '${t.year}-${_two(t.month)}-${_two(t.day)}';
-
-String _hourMinute(DateTime t) => '${_two(t.hour)}:${_two(t.minute)}';
+String _date(DateTime t) =>
+    '${t.year}-${twoDigits(t.month)}-${twoDigits(t.day)}';
 
 String _relativeTime(DateTime t) {
   final diff = DateTime.now().difference(t);
@@ -627,5 +625,5 @@ String _relativeTime(DateTime t) {
   if (diff.inHours < 1) return '${diff.inMinutes} min ago';
   if (diff.inDays < 1) return '${diff.inHours} h ago';
   if (diff.inDays < 7) return '${diff.inDays} d ago';
-  return '${_date(t)} ${_hourMinute(t)}';
+  return '${_date(t)} ${hourMinute(t)}';
 }

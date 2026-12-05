@@ -180,9 +180,6 @@ class SessionController extends ChangeNotifier implements Rewinder {
     agent!.send(session, text, images: images);
   }
 
-  /// The session that is shown.
-  SessionInfo? get sessionInfo => _shownInfo;
-
   @override
   Future<List<RewindPoint>> rewindPoints() async {
     final session = _shownInfo;

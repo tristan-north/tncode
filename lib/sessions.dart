@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'conversation.dart';
+import 'format.dart';
 import 'paths.dart';
 
 /// Reads Claude Code session transcripts from `~/.claude/projects`.
@@ -203,9 +204,13 @@ class Exchange {
   /// A slash command or shell escape that Claude said nothing to, such as
   /// `/clear`.
   bool get isBareCommand =>
-      (prompt.text.startsWith('/') || prompt.text.startsWith('! ')) &&
+      _isCommandText(prompt.text) &&
       !replies.any((e) => e.kind == EntryKind.assistant);
 }
+
+/// Whether [text] is a slash command or a shell escape.
+bool _isCommandText(String text) =>
+    text.startsWith('/') || text.startsWith('! ');
 
 /// The [count] latest exchanges of [session], the oldest first.
 ///
@@ -397,8 +402,7 @@ List<RewindPoint> _rewindPoints(String path) {
   // shown on the page, and is not offered either.
   void dropBareCommand() {
     if (answered || points.isEmpty) return;
-    final text = points.last.text;
-    if (text.startsWith('/') || text.startsWith('! ')) points.removeLast();
+    if (_isCommandText(points.last.text)) points.removeLast();
   }
 
   for (final json in reader.messages.reversed) {
@@ -651,7 +655,7 @@ SessionInfo? _scanSession(File file) {
   final name = file.uri.pathSegments.last;
   var title =
       customTitle ?? aiTitle ?? firstPrompt ?? firstCommand ?? '(no prompt)';
-  title = title.replaceAll(RegExp(r'\s+'), ' ').trim();
+  title = oneLine(title).trim();
   if (title.length > 120) title = '${title.substring(0, 120)}…';
   return SessionInfo(
     id: name.substring(0, name.length - '.jsonl'.length),
