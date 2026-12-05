@@ -80,9 +80,8 @@ END
 
 The arguments are the app's flags from the table above, except
 `--screenshot`, which would make the app exit. Standard input is a bash
-script. It runs once the app's window is up and the sessions have had 2
-seconds to load, and the app is stopped when it ends. A run takes about 4
-seconds plus the script.
+script. It runs once the app's window is up and the sessions are on the
+page, and the app is stopped when it ends.
 
 In the script:
 
@@ -160,8 +159,10 @@ Things to know:
 - To read the clipboard after a copy, there is no `xclip`. Run this in the
   script:
   `python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk, Gdk; print(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text())"`
-- If the page is still loading in the first picture, set `TNCODE_LOAD_WAIT`
-  to more seconds.
+- The script starts when the sessions are on the page, which the app says
+  by making the file that its `--ready=<file>` flag names. What comes
+  through the sidecar, such as how much is used and the slash commands, can
+  come later: add a `sleep` before a `shot` that is to show it.
 - What the app and its sidecar print is thrown away, unless `TNCODE_LOG`
   names a file to keep it in.
 - The box that a prompt to Claude is typed in has the keyboard when the app

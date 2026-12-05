@@ -14,6 +14,7 @@ void main() {
       expect(options.screenshot, isNull);
       expect(options.size, const Size(1540, 880));
       expect(options.wait, Duration.zero);
+      expect(options.ready, isNull);
     });
 
     test('parses every supported option', () {
@@ -25,6 +26,7 @@ void main() {
         '--screenshot=/tmp/out.png',
         '--size=1000x2000',
         '--wait=3',
+        '--ready=/tmp/ready',
       ]);
       expect(options.session, 'abc');
       expect(options.project, 'tncode');
@@ -33,6 +35,7 @@ void main() {
       expect(options.screenshot, '/tmp/out.png');
       expect(options.size, const Size(1000, 2000));
       expect(options.wait, const Duration(seconds: 3));
+      expect(options.ready, '/tmp/ready');
     });
 
     test('throws FormatException on unknown or malformed options', () {

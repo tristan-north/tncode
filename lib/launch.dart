@@ -15,6 +15,7 @@ class LaunchOptions {
     required this.screenshot,
     required this.size,
     required this.wait,
+    required this.ready,
   });
 
   static const usage = '''
@@ -28,12 +29,13 @@ Usage: tncode [options]
   --screenshot=<file.png> Write a picture of the app to the file, then exit.
   --size=<W>x<H>          The size of that picture (default 1540x880).
   --wait=<seconds>        Take the picture this long after the app has loaded.
+  --ready=<file>          Make this file when the app has loaded.
 ''';
 
   /// Parses [args], throwing a [FormatException] if an argument is not
   /// understood.
   factory LaunchOptions.parse(List<String> args) {
-    String? session, project, notes, screenshot;
+    String? session, project, notes, screenshot, ready;
     var openAtTop = false;
     var size = const Size(1540, 880);
     var wait = Duration.zero;
@@ -52,6 +54,8 @@ Usage: tncode [options]
         notes = value;
       } else if (name == '--screenshot' && value != null && value.isNotEmpty) {
         screenshot = value;
+      } else if (name == '--ready' && value != null && value.isNotEmpty) {
+        ready = value;
       } else if (name == '--size' && dimensions != null) {
         size = Size(
           double.parse(dimensions.group(1)!),
@@ -73,6 +77,7 @@ Usage: tncode [options]
       screenshot: screenshot,
       size: size,
       wait: wait,
+      ready: ready,
     );
   }
 
@@ -94,6 +99,10 @@ Usage: tncode [options]
   /// How long after the app has loaded the screenshot is taken, which gives
   /// time for a change to the sessions to be picked up.
   final Duration wait;
+
+  /// The file to make when what was asked for is on screen, which tells
+  /// whoever drives the app that it can start. Null to make none.
+  final String? ready;
 
   final _boundary = GlobalKey();
   bool _settled = false;
@@ -134,19 +143,29 @@ Usage: tncode [options]
     exit(1);
   }
 
-  /// Called by the app when what was asked for is on screen. Takes the
-  /// screenshot, if one was asked for, and exits.
+  /// Called by the app when what was asked for is on screen. Makes the file
+  /// of [ready], if one was asked for, then takes the screenshot, if one
+  /// was asked for, and exits.
   Future<void> settled() async {
     final path = screenshot;
-    if (path == null || _settled) return;
+    final ready = this.ready;
+    if (_settled || (path == null && ready == null)) return;
     _settled = true;
-    await Future.delayed(wait);
+    if (path != null) await Future.delayed(wait);
     // Attached images are decoded a few frames after they are first shown,
     // and are drawn in the frame after that.
     do {
       await WidgetsBinding.instance.endOfFrame;
     } while (PaintingBinding.instance.imageCache.pendingImageCount > 0);
     await WidgetsBinding.instance.endOfFrame;
+    if (ready != null) {
+      try {
+        File(ready).writeAsStringSync('');
+      } on FileSystemException catch (error) {
+        stderr.writeln('tncode: could not make $ready: $error');
+      }
+    }
+    if (path == null) return;
     try {
       final boundary =
           _boundary.currentContext!.findRenderObject() as RenderRepaintBoundary;

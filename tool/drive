@@ -45,12 +45,14 @@ case "$1" in
 esac
 
 . "$(dirname "$0")/xvfb.sh"
-trap 'kill $pid "$xvfb" 2>/dev/null' EXIT
+# The app makes a file in this directory when the sessions are on the page.
+state="$(mktemp -d)"
+trap 'kill $pid "$xvfb" 2>/dev/null; rm -rf "$state"' EXIT
 
 # The script is read before the app starts, which would otherwise inherit
 # standard input.
 script="$(cat)"
-"$app" "$@" < /dev/null &> "${TNCODE_LOG:-/dev/null}" &
+"$app" --ready="$state/ready" "$@" < /dev/null &> "${TNCODE_LOG:-/dev/null}" &
 pid=$!
 
 if ! window=$(timeout 10 xdotool search --sync --onlyvisible --pid "$pid" | head -1) ||
@@ -63,8 +65,16 @@ fi
 # manager would.
 xdotool windowmove "$window" 0 0 windowfocus "$window"
 eval "$(xdotool getwindowgeometry --shell "$window")"
-# Until the sessions have loaded, the page is empty.
-sleep "${TNCODE_LOAD_WAIT:-2}"
+# Until the sessions have loaded, the page is empty. An app that cannot
+# read them never says that it is ready, and what it shows then may be what
+# is to be seen, so the script is run all the same.
+for ((tries = 0; tries < 200; tries++)); do
+  [ -e "$state/ready" ] && break
+  sleep 0.05
+done
+if [ ! -e "$state/ready" ]; then
+  echo "tool/drive: the app did not load in 10 seconds, going on" >&2
+fi
 
 # The app acts on input a frame or more after it arrives: a box that a click
 # opens cannot be typed in at once, and typed text is not all in place when
