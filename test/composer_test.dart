@@ -32,14 +32,18 @@ void main() {
   Future<void> open(
     WidgetTester tester, {
     Widget above = const Spacer(),
+    String session = '/sessions/abc.jsonl',
+    bool again = false,
   }) async {
-    rewinder = _FakeRewinder();
-    agent = Agent(
-      start: ({required onMessage, required onExit}) async =>
-          sidecar = FakeSidecar(onMessage, onExit),
-    );
-    addTearDown(agent.dispose);
-    sent = [];
+    if (!again) {
+      rewinder = _FakeRewinder();
+      agent = Agent(
+        start: ({required onMessage, required onExit}) async =>
+            sidecar = FakeSidecar(onMessage, onExit),
+      );
+      addTearDown(agent.dispose);
+      sent = [];
+    }
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -48,7 +52,7 @@ void main() {
               above,
               Composer(
                 agent: agent,
-                session: '/sessions/abc.jsonl',
+                session: session,
                 projectDir: dir,
                 canSend: true,
                 onSend: (text, images) {
@@ -223,6 +227,26 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
       await tester.pumpAndSettle();
     }
+
+    testWidgets('what is in the box stays with its session', (tester) async {
+      await show(tester, image: png);
+      await tester.enterText(find.byType(TextField), 'For the first');
+      await paste(tester);
+      expect(find.byType(Image), findsOneWidget);
+
+      await open(tester, session: '/sessions/def.jsonl', again: true);
+      expect(text(tester), '');
+      expect(find.byType(Image), findsNothing);
+      await tester.enterText(find.byType(TextField), 'For the second');
+
+      await open(tester, again: true);
+      expect(text(tester), 'For the first');
+      expect(find.byType(Image), findsOneWidget);
+
+      await open(tester, session: '/sessions/def.jsonl', again: true);
+      expect(text(tester), 'For the second');
+      expect(find.byType(Image), findsNothing);
+    });
 
     testWidgets('an image is attached, and sent by itself', (tester) async {
       await show(tester, image: png);

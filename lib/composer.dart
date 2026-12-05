@@ -33,6 +33,9 @@ import 'theme.dart';
 /// with a button that takes it off, as Backspace in an empty box does for
 /// the last. They are sent with what is typed, or by themselves.
 ///
+/// What is typed and attached is of the session that is shown. It is put
+/// aside when another is shown, and comes back with its session.
+///
 /// `/rewind` is not sent to Claude: it is done here, in a panel that takes
 /// the place of the box, as Claude's questions do. Escape pressed twice
 /// empties the box, and in an empty box opens that panel.
@@ -111,11 +114,23 @@ class _ComposerState extends State<Composer> {
       old.agent.removeListener(_agentChanged);
       widget.agent.addListener(_agentChanged);
     }
+    if (old.session != widget.session) {
+      // A rewind is of the session that it was asked for in.
+      _rewinding = false;
+      // So is what is in the box, which waits there for the session to be
+      // shown again.
+      _drafts[old.session] = (_field.value, _images);
+      final draft = _drafts.remove(widget.session);
+      _images = draft?.$2 ?? const [];
+      _field.value = draft?.$1 ?? TextEditingValue.empty;
+    }
     // The start of a command that is in the box is now of another project.
     if (old.projectDir != widget.projectDir && _query != null) _loadCommands();
-    // A rewind is of the session that it was asked for in.
-    if (old.session != widget.session) _rewinding = false;
   }
+
+  /// What was in the box, and the images attached, when each of the other
+  /// sessions was last shown, by the session's path.
+  final _drafts = <String?, (TextEditingValue, List<EntryImage>)>{};
 
   @override
   void dispose() {
