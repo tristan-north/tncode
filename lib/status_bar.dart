@@ -7,7 +7,9 @@ import 'usage.dart';
 
 /// The bar along the bottom of the window. On its left is the branch that
 /// is checked out in the project, which opens a menu of the branches to
-/// check another out. On its right is how full the context of the session
+/// check another out, and beside it whether the files of the project are as
+/// they were committed, or how many are not, or that this cannot be told.
+/// On its right is how full the context of the session
 /// is, and how much of the plan's limits is used: of five hours, of the
 /// week, and of the week for the model in use, when the plan has a limit of
 /// its own on that model. A click there asks for them again.
@@ -18,7 +20,7 @@ class StatusBar extends StatefulWidget {
     required this.contextUsage,
     required this.plan,
     required this.onRefresh,
-    this.openBranch = GitBranch.new,
+    this.openCheckout = Checkout.new,
   });
 
   /// The directory of the project that is open, if one is.
@@ -34,7 +36,7 @@ class StatusBar extends StatefulWidget {
   final VoidCallback onRefresh;
 
   /// Makes what follows the branch of a directory.
-  final GitBranch Function(String dir) openBranch;
+  final Checkout Function(String dir) openCheckout;
 
   @override
   State<StatusBar> createState() => _StatusBarState();
@@ -43,7 +45,7 @@ class StatusBar extends StatefulWidget {
 class _StatusBarState extends State<StatusBar> {
   static const _itemHeight = 30.0;
 
-  GitBranch? _branch;
+  Checkout? _checkout;
   final _branchKey = GlobalKey();
 
   @override
@@ -56,30 +58,30 @@ class _StatusBarState extends State<StatusBar> {
   void didUpdateWidget(StatusBar old) {
     super.didUpdateWidget(old);
     if (old.projectDir != widget.projectDir) {
-      _branch?.dispose();
+      _checkout?.dispose();
       _follow();
     }
   }
 
   @override
   void dispose() {
-    _branch?.dispose();
+    _checkout?.dispose();
     super.dispose();
   }
 
   void _follow() {
     final dir = widget.projectDir;
-    _branch = dir == null ? null : widget.openBranch(dir)
+    _checkout = dir == null ? null : widget.openCheckout(dir)
       ?..addListener(() => setState(() {}));
   }
 
   /// Opens the menu of branches over the name of the one checked out, and
   /// checks out the one that is picked.
   Future<void> _pickBranch() async {
-    final branch = _branch;
+    final branch = _checkout;
     if (branch == null) return;
     final names = await branch.branches();
-    if (!mounted || branch != _branch || names.isEmpty) return;
+    if (!mounted || branch != _checkout || names.isEmpty) return;
     final colors = Theme.of(context).colorScheme;
     final button = _branchKey.currentContext!.findRenderObject() as RenderBox;
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
@@ -160,7 +162,29 @@ class _StatusBarState extends State<StatusBar> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final name = _branch?.name;
+    final name = _checkout?.name;
+    final changed = _checkout?.changed;
+    // The count is not shown when it cannot be kept right.
+    final (label, tip, color) = _checkout?.unwatched ?? false
+        ? (
+            'not watched',
+            'The files of the project could not be watched, '
+                'so how many are changed is not known',
+            colors.error,
+          )
+        : switch (changed) {
+            0 => ('clean', 'Every file is as it was committed', null),
+            1 => (
+              '1 changed',
+              '1 file is not as it was committed',
+              colors.tertiary,
+            ),
+            _ => (
+              '$changed changed',
+              '$changed files are not as they were committed',
+              colors.tertiary,
+            ),
+          };
     final usage = widget.contextUsage;
     final plan = widget.plan;
     final ofModel = plan?.ofModel(usage?.model);
@@ -176,7 +200,7 @@ class _StatusBarState extends State<StatusBar> {
             children: [
               if (name != null)
                 Tooltip(
-                  message: _branch!.detached
+                  message: _checkout!.detached
                       ? 'No branch is checked out. Check one out'
                       : 'Check out another branch',
                   child: InkWell(
@@ -214,6 +238,14 @@ class _StatusBarState extends State<StatusBar> {
                         ],
                       ),
                     ),
+                  ),
+                ),
+              if (name != null && changed != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Tooltip(
+                    message: tip,
+                    child: Text(label, style: TextStyle(color: color)),
                   ),
                 ),
               const Spacer(),

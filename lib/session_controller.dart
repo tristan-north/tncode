@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'agent.dart';
 import 'conversation.dart';
 import 'live_turn.dart';
+import 'one_at_a_time.dart';
 import 'paths.dart';
 import 'rewind.dart';
 import 'sessions.dart';
@@ -107,11 +108,21 @@ class SessionController extends ChangeNotifier implements Rewinder {
   final SessionStore _store;
   late final SessionWatcher _watcher;
   Timer? _loadTimer;
-  bool _loading = false;
   bool _disposed = false;
 
-  /// Whether a transcript changed while a load was under way.
-  bool _stale = false;
+  /// Loads the sessions. When a transcript changed while a load was under
+  /// way, they are loaded again after it.
+  late final OneAtATime _load = OneAtATime(
+    _loadNow,
+    again: () {
+      // A rewind is shown at once.
+      if (_rewound && !_disposed) {
+        _load();
+      } else {
+        _scheduleLoad();
+      }
+    },
+  );
 
   /// The latest exchanges of the session that is shown: those that its
   /// transcript holds, with the turn of [agent] among them if it is of this
@@ -394,12 +405,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
     });
   }
 
-  Future<void> _load() async {
-    if (_loading) {
-      _stale = true;
-      return;
-    }
-    _loading = true;
+  Future<void> _loadNow() async {
     try {
       final changed = await _store.refresh();
       if (_disposed) return;
@@ -461,7 +467,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
       // Another session was picked meanwhile: the load that follows this
       // one shows it.
       if (!first && _session != _shownSession && _session != session?.path) {
-        _stale = true;
+        _load();
         return;
       }
 
@@ -505,17 +511,6 @@ class SessionController extends ChangeNotifier implements Rewinder {
         notifyListeners();
       }
       onProblem?.call('could not read sessions: $error');
-    } finally {
-      _loading = false;
-      if (_stale) {
-        _stale = false;
-        // A rewind is shown at once.
-        if (_rewound && !_disposed) {
-          _load();
-        } else {
-          _scheduleLoad();
-        }
-      }
     }
   }
 

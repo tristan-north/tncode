@@ -6,8 +6,8 @@ import 'package:tncode/usage.dart';
 
 /// Stands in for git: has the branches that the test gives it, and will not
 /// check out the one called `locked`.
-class FakeBranch extends ChangeNotifier implements GitBranch {
-  FakeBranch(this.dir);
+class FakeCheckout extends Fake with ChangeNotifier implements Checkout {
+  FakeCheckout(this.dir);
 
   @override
   final String dir;
@@ -17,6 +17,18 @@ class FakeBranch extends ChangeNotifier implements GitBranch {
 
   @override
   bool detached = false;
+
+  @override
+  int? changed;
+
+  @override
+  bool unwatched = false;
+
+  /// As when files are written or committed.
+  void count(int? files) {
+    changed = files;
+    notifyListeners();
+  }
 
   @override
   Future<List<String>> branches() async => ['locked', 'main', 'other'];
@@ -36,7 +48,7 @@ class FakeBranch extends ChangeNotifier implements GitBranch {
 }
 
 void main() {
-  late FakeBranch branch;
+  late FakeCheckout branch;
   var refreshes = 0;
 
   Future<void> show(
@@ -57,7 +69,7 @@ void main() {
                 contextUsage: contextUsage,
                 plan: plan,
                 onRefresh: () => refreshes++,
-                openBranch: (dir) => branch = FakeBranch(dir),
+                openCheckout: (dir) => branch = FakeCheckout(dir),
               ),
             ],
           ),
@@ -101,6 +113,25 @@ void main() {
     await tester.pump();
     expect(find.text('other'), findsOneWidget);
     expect(find.text('main'), findsNothing);
+  });
+
+  testWidgets('says whether files are changed, and how many', (tester) async {
+    await show(tester);
+    expect(find.text('clean'), findsNothing);
+    branch.count(0);
+    await tester.pump();
+    expect(find.text('clean'), findsOneWidget);
+    branch.count(3);
+    await tester.pump();
+    expect(find.text('clean'), findsNothing);
+    expect(find.text('3 changed'), findsOneWidget);
+
+    // The count is not shown when it cannot be kept right.
+    branch.unwatched = true;
+    branch.count(3);
+    await tester.pump();
+    expect(find.text('3 changed'), findsNothing);
+    expect(find.text('not watched'), findsOneWidget);
   });
 
   testWidgets('follows the branch of another project when one is opened', (
