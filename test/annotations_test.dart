@@ -311,10 +311,23 @@ void main() {
     await pick(tester, 'Last paragraph', 'Last paragraph');
     expect(find.byType(TextField), findsOneWidget);
 
-    board.clear();
+    board.clearSession('session');
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNothing);
     expect(board.count, 0);
     expect(board.open, isNull);
+  });
+
+  test('clearing a session leaves the annotations of the others', () {
+    final board = Annotations();
+    for (final session in ['one', 'two']) {
+      board.add(Mark((session, '1'), 0, 4, 'word'));
+      board.closeOpen(save: true, comment: 'About $session');
+    }
+
+    board.clearSession('one');
+    expect(board.countInSession('one'), 0);
+    expect(board.countInSession('two'), 1);
+    expect(board.export(('two', '1')), '> word\nAbout two');
   });
 }

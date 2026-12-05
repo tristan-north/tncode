@@ -51,6 +51,11 @@ class Annotations extends ChangeNotifier {
 
   int get count => _all.where((a) => a.comment.isNotEmpty).length;
 
+  /// How many saved annotations are about replies of [session].
+  int countInSession(String? session) => _all
+      .where((a) => a.mark.entry.$1 == session && a.comment.isNotEmpty)
+      .length;
+
   /// Adds a new annotation for [mark] and opens it for commenting. Its
   /// highlight flashes.
   Annotation add(Mark mark) {
@@ -111,12 +116,15 @@ class Annotations extends ChangeNotifier {
     _open = null;
   }
 
-  void clear() {
-    _all.clear();
-    _open = null;
-    _hovered = null;
-    _picked = null;
-    _flashed = null;
+  /// Drops the annotations about replies of [session], and leaves those of
+  /// other sessions.
+  void clearSession(String? session) {
+    bool gone(Mark? mark) => mark?.entry.$1 == session;
+    _all.removeWhere((annotation) => gone(annotation.mark));
+    if (gone(_open?.mark)) _open = null;
+    if (gone(_hovered?.mark)) _hovered = null;
+    if (gone(_picked)) _picked = null;
+    if (gone(_flashed?.mark)) _flashed = null;
     notifyListeners();
   }
 

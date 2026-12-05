@@ -390,12 +390,14 @@ class _HomePageState extends State<HomePage> {
           ListenableBuilder(
             listenable: _annotations,
             builder: (context, _) {
-              final count = _annotations.count;
-              if (count == 0) return const SizedBox.shrink();
+              final session = _controller.shownSession;
+              if (_annotations.countInSession(session) == 0) {
+                return const SizedBox.shrink();
+              }
               return IconButton(
-                tooltip: 'Discard all annotations',
+                tooltip: 'Discard the annotations of this session',
                 icon: const Icon(Icons.delete_sweep_outlined, size: 20),
-                onPressed: _annotations.clear,
+                onPressed: () => _annotations.clearSession(session),
               );
             },
           ),

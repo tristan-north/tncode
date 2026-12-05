@@ -146,6 +146,10 @@ class SessionController extends ChangeNotifier implements Rewinder {
   /// shown is another until the load that follows [selectSession] is done.
   String? get session => _session;
   String? _session;
+
+  /// The path of the session whose prompts are shown, which is the first
+  /// part of the name of each of its entries.
+  String? get shownSession => _shownSession;
   String? _shownSession;
 
   /// What to know of the session that is shown: that a rewind of it was
