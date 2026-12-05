@@ -130,15 +130,22 @@ class _ComposerState extends State<Composer> {
   /// keyboard with it. So a click on the page, which takes the keyboard from
   /// the box, does not have to be followed by one in the box. What is typed
   /// in another box stays there, and so does what is typed while a menu or
-  /// the like is over the page, or with Control or Alt held.
+  /// the like is over the page, or with Control or Alt held. The right
+  /// arrow takes the suggestion, as it does in the box.
   bool _typedElsewhere(KeyEvent event) {
     if (event is KeyUpEvent || !mounted) return false;
     final character = event.character;
-    if (character == null ||
-        character.isEmpty ||
-        character.runes.any((rune) => rune < 0x20 || rune == 0x7f)) {
-      return false;
-    }
+    final types =
+        character != null &&
+        character.isNotEmpty &&
+        !character.runes.any((rune) => rune < 0x20 || rune == 0x7f);
+    final suggestion = _suggestion;
+    final takes =
+        event.logicalKey == LogicalKeyboardKey.arrowRight &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        suggestion != null &&
+        _field.text.isEmpty;
+    if (!types && !takes) return false;
     final keyboard = HardwareKeyboard.instance;
     if (keyboard.isControlPressed ||
         keyboard.isAltPressed ||
@@ -149,7 +156,11 @@ class _ComposerState extends State<Composer> {
     if (_focus.context == null || _focus.hasFocus) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
     if (typingInTextField) return false;
-    _field.insert(character);
+    if (takes) {
+      _field.setTextAtEnd(suggestion);
+    } else {
+      _field.insert(character!);
+    }
     _focus.requestFocus();
     return true;
   }

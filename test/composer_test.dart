@@ -382,6 +382,48 @@ void main() {
       expect(focused(tester), isFalse);
     });
 
+    /// Shows the box, with something suggested, and without the keyboard.
+    Future<void> suggest(WidgetTester tester) async {
+      await open(tester);
+      await agent.send(
+        SessionInfo(
+          id: 'abc',
+          path: '/sessions/abc.jsonl',
+          title: 'A session',
+          projectDir: dir,
+          lastActivity: DateTime(2026),
+        ),
+        'Hello',
+      );
+      sidecar.message({'type': 'result', 'subtype': 'success'});
+      sidecar.message({'type': 'prompt_suggestion', 'suggestion': 'Go on'});
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pump();
+      expect(focused(tester), isFalse);
+    }
+
+    testWidgets('takes the suggestion when it is the right arrow', (
+      tester,
+    ) async {
+      await suggest(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(text(tester), 'Go on');
+      expect(focused(tester), isTrue);
+    });
+
+    testWidgets('does not take the suggestion when the box holds something', (
+      tester,
+    ) async {
+      await suggest(tester);
+      await tester.enterText(find.byType(TextField), 'So');
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(text(tester), 'So');
+    });
+
     testWidgets('stays in another box that it is typed in', (tester) async {
       final other = FocusNode();
       addTearDown(other.dispose);
