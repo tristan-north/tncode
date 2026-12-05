@@ -458,6 +458,41 @@ void main() {
       await pumpEventQueue();
       expect(sidecar.sent.last, {...asked, 'cwd': _session.projectDir});
     });
+
+    test(
+      'seeds a turn with known settings and updates on settings message',
+      () async {
+        await agent.start();
+        final sidecar = sidecars.single;
+        await agent.loadUsage(_session);
+        sidecar.say({
+          'type': 'usage',
+          'session': 'abc',
+          'context': context,
+          'usage': limits,
+          'settings': {
+            'applied': {'model': 'claude-fable-5-2', 'effort': 'high'},
+          },
+        });
+        expect(agent.settingsFor(_session.path)?.model, 'claude-fable-5-2');
+        expect(agent.settingsFor(_session.path)?.effort, 'high');
+
+        await agent.send(_session, 'Hello');
+        final turn = agent.turnFor(_session.path)!;
+        expect(turn.model, 'claude-fable-5-2');
+        expect(turn.effort, 'high');
+
+        sidecar.about('settings', {
+          'settings': {
+            'applied': {'model': 'claude-opus-5-5', 'effort': 'max'},
+          },
+        });
+        expect(turn.model, 'claude-opus-5-5');
+        expect(turn.effort, 'max');
+        expect(agent.settingsFor(_session.path)?.model, 'claude-opus-5-5');
+        expect(agent.settingsFor(_session.path)?.effort, 'max');
+      },
+    );
   });
 
   test('stops the sidecar when it is disposed of', () async {

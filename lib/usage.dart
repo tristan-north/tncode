@@ -110,3 +110,29 @@ class PlanUsage {
     );
   }
 }
+
+/// The model and effort level that Claude Code applies in a session, from the
+/// SDK's `getSettings`.
+class SessionSettings {
+  const SessionSettings({this.model, this.effort});
+
+  /// The id of the model in use, such as `claude-opus-5-5`.
+  final String? model;
+
+  /// The effort level in use, such as `medium` or `high`. Null when no effort
+  /// is applied.
+  final String? effort;
+
+  /// Reads what the SDK's `getSettings` answers. Null when it has no applied
+  /// settings.
+  static SessionSettings? parse(Object? json) {
+    final applied = json is Map ? json['applied'] : null;
+    if (applied is! Map) return null;
+    final model = applied['model'];
+    final effort = applied['effort'];
+    return SessionSettings(
+      model: model is String && model.isNotEmpty ? model : null,
+      effort: effort is String && effort.isNotEmpty ? effort : null,
+    );
+  }
+}

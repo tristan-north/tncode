@@ -63,6 +63,9 @@ class Agent extends ChangeNotifier {
   /// How full the context of each session is, as far as it has been asked.
   final _contexts = <String, ContextUsage>{};
 
+  /// The model and effort of each session, as last reported by the sidecar.
+  final _settings = <String, SessionSettings>{};
+
   /// The path of each session whose usage has been asked for and not come
   /// yet, by the session's id.
   final _usageAsked = <String, String>{};
@@ -70,6 +73,9 @@ class Agent extends ChangeNotifier {
   /// How full the context of the session at [path] is, if [loadUsage] has
   /// had an answer for it.
   ContextUsage? contextFor(String? path) => _contexts[path];
+
+  /// The model and effort of the session at [path], if known.
+  SessionSettings? settingsFor(String? path) => _settings[path];
 
   /// How much of the plan's limits is used, as of the last answer that
   /// [loadUsage] had.
@@ -183,7 +189,14 @@ class Agent extends ChangeNotifier {
     List<Uint8List> images = const [],
   }) async {
     if (busyIn(session.path)) return;
-    final turn = _turns[session.path] = LiveTurn(session, text, images: images);
+    final known = _settings[session.path];
+    final turn = _turns[session.path] = LiveTurn(
+      session,
+      text,
+      images: images,
+      model: known?.model ?? _contexts[session.path]?.model,
+      effort: known?.effort,
+    );
     _suggestions.remove(session.path);
     _problem = null;
     _notifyNow();
@@ -314,9 +327,16 @@ class Agent extends ChangeNotifier {
         final path = _usageAsked.remove(message['session']);
         final context = ContextUsage.parse(message['context']);
         final plan = PlanUsage.parse(message['usage']);
+        final settings = SessionSettings.parse(message['settings']);
         if (path != null && context != null) _contexts[path] = context;
+        if (path != null && settings != null) _settings[path] = settings;
         if (plan != null) _plan = plan;
         _notifyNow();
+      case 'settings':
+        final settings = SessionSettings.parse(message['settings']);
+        if (turn == null || settings == null) return;
+        _settings[turn.session.path] = settings;
+        if (turn.applySettings(settings)) _notifyNow();
       case 'done':
         _ended(turn, null);
         // The prompt and its replies are in the context now.

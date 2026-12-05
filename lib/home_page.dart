@@ -601,7 +601,7 @@ class _HomePageState extends State<HomePage> {
             ? ExchangeHeading(row)
             : working
             ? (atWork
-                  ? const WorkingIndicator()
+                  ? WorkingIndicator(model: turn.model, effort: turn.effort)
                   : const SizedBox(width: double.infinity))
             : _buildEntry(row as Entry),
       );

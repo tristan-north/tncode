@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'conversation.dart';
 import 'sessions.dart';
+import 'usage.dart';
 
 /// A prompt sent to Claude from the app and what has come back for it so
 /// far, made from the messages of the Agent SDK.
@@ -15,8 +16,13 @@ import 'sessions.dart';
 /// a subagent does.
 class LiveTurn {
   /// [images] are the files of the images that are sent with [text].
-  LiveTurn(this.session, String text, {List<Uint8List> images = const []})
-    : id = _uuid() {
+  LiveTurn(
+    this.session,
+    String text, {
+    List<Uint8List> images = const [],
+    this._model,
+    this._effort,
+  }) : id = _uuid() {
     prompt = Entry(
       EntryKind.user,
       text,
@@ -41,6 +47,25 @@ class LiveTurn {
   /// False once Claude has finished, or cannot go on.
   bool get running => _running;
   bool _running = true;
+
+  /// The id of the model answering this turn, if known.
+  String? get model => _model;
+  String? _model;
+
+  /// The effort level applied to this turn, if known.
+  String? get effort => _effort;
+  String? _effort;
+
+  /// Updates [model] and [effort] from what the SDK's `getSettings` reported
+  /// for this turn. Returns whether either changed.
+  bool applySettings(SessionSettings settings) {
+    final nextModel = settings.model ?? _model;
+    final nextEffort = settings.effort;
+    final changed = nextModel != _model || nextEffort != _effort;
+    _model = nextModel;
+    _effort = nextEffort;
+    return changed;
+  }
 
   /// How long ago the prompt was sent.
   Duration get age => _clock.elapsed;
@@ -128,7 +153,16 @@ class LiveTurn {
         // The parts of a block are followed by the block as a whole, in a
         // message of its own, which takes their place. A subagent's messages
         // come whole only, while Claude may be writing.
-        if (message['parent_tool_use_id'] == null) _endPartial();
+        if (message['parent_tool_use_id'] == null) {
+          final inner = message['message'];
+          final model = inner is Map ? inner['model'] : null;
+          // A message that Claude Code wrote itself, such as an error of
+          // the API, has `<synthetic>` for its model.
+          if (model is String && model.isNotEmpty && !model.startsWith('<')) {
+            _model = model;
+          }
+          _endPartial();
+        }
       case 'user':
         // A note that Claude Code writes to Claude, such as the size of a
         // picture that a tool gave back, is not something the user said. A
@@ -139,9 +173,29 @@ class LiveTurn {
         _conversation.addUser(message);
       case 'system':
         switch (message['subtype']) {
-          case 'init' when _startup == null:
-            // The first thing that Claude Code says of a prompt.
-            _startup = _clock.elapsed;
+          case 'init':
+            var changed = false;
+            if (_startup == null) {
+              // The first thing that Claude Code says of a prompt.
+              _startup = _clock.elapsed;
+              changed = true;
+            }
+            final model = message['model'];
+            if (model is String && model.isNotEmpty && model != _model) {
+              _model = model;
+              changed = true;
+            }
+            if (message.containsKey('effort')) {
+              final effort = message['effort'];
+              final next = effort is String && effort.isNotEmpty
+                  ? effort
+                  : null;
+              if (next != _effort) {
+                _effort = next;
+                changed = true;
+              }
+            }
+            return changed;
           case 'status' when message['status'] == 'requesting':
             // Claude Code says so each time it asks Claude for more.
             _asked = _clock.elapsed;

@@ -41,11 +41,14 @@
 //   {type: "commands", cwd, commands}
 //       The slash commands in `cwd` (the SlashCommands of the SDK,
 //       unchanged), or null when they could not be found out.
-//   {type: "usage", session, context, usage}
-//       `context` is what the SDK's getContextUsage says of the session, and
+//   {type: "usage", session, context, usage, settings}
+//       `context` is what the SDK's getContextUsage says of the session,
 //       `usage` what its usage method says, which has the plan's limits as
-//       `rate_limits`. Both are unchanged, and either is null when it could
-//       not be found out.
+//       `rate_limits`, and `settings` what its getSettings says, which has
+//       the model and effort in `applied`. All are unchanged, and any is
+//       null when it could not be found out.
+//   {type: "settings", prompt, settings}
+//       What the SDK's getSettings says for the query of `prompt`, unchanged.
 //   {type: "done", prompt}         The SDK has no more messages for the prompt.
 //   {type: "error", prompt, message}
 //       The SDK threw, and has no more messages for the prompt.
@@ -223,6 +226,15 @@ async function send({ prompt, text, images = [], cwd, session, resumeAt }) {
       },
     });
     queries.add(running);
+    // The SDK does not declare this method, so it may be gone from a later
+    // version. The prompt is sent all the same.
+    Promise.resolve(running.getSettings?.())
+      .then((settings) => {
+        if (settings) emit({ type: 'settings', prompt, settings });
+      })
+      .catch((error) =>
+        log('could not ask for the settings:', error?.message ?? error),
+      );
     // The prompt suggestion comes after the result, so the messages are read
     // until there are no more.
     for await (const message of running) emit({ type: 'message', prompt, message });
@@ -304,6 +316,9 @@ async function usage({ cwd, session }) {
           skipBehaviors: true,
         }),
       ),
+      // The SDK does not declare this method, so it may be gone from a
+      // later version.
+      settings: await orNull(Promise.resolve(running.getSettings?.() ?? null)),
     }),
   );
   emit({
@@ -311,6 +326,7 @@ async function usage({ cwd, session }) {
     session,
     context: found?.context ?? null,
     usage: found?.usage ?? null,
+    settings: found?.settings ?? null,
   });
 }
 

@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tncode/conversation.dart';
 import 'package:tncode/live_turn.dart';
 import 'package:tncode/sessions.dart';
+import 'package:tncode/usage.dart';
 
 final _session = SessionInfo(
   id: 'abc',
@@ -101,6 +102,74 @@ void main() {
     expect(turn.add({'type': 'system', 'subtype': 'init'}), isFalse);
     expect(turn.startup, startup);
   });
+
+  test(
+    'tracks model and effort from settings, init, and assistant messages',
+    () {
+      expect(turn.model, isNull);
+      expect(turn.effort, isNull);
+
+      expect(
+        turn.applySettings(
+          const SessionSettings(model: 'claude-opus-5-5', effort: 'medium'),
+        ),
+        isTrue,
+      );
+      expect(turn.model, 'claude-opus-5-5');
+      expect(turn.effort, 'medium');
+      expect(
+        turn.applySettings(
+          const SessionSettings(model: 'claude-opus-5-5', effort: 'medium'),
+        ),
+        isFalse,
+      );
+
+      expect(
+        turn.add({
+          'type': 'system',
+          'subtype': 'init',
+          'model': 'claude-fable-5-2',
+          'effort': 'high',
+        }),
+        isTrue,
+      );
+      expect(turn.model, 'claude-fable-5-2');
+      expect(turn.effort, 'high');
+
+      // A null effort in init clears the effort level.
+      expect(
+        turn.add({'type': 'system', 'subtype': 'init', 'effort': null}),
+        isTrue,
+      );
+      expect(turn.effort, isNull);
+
+      // An assistant message updates the model if it differs.
+      turn.add({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'msg_2',
+          'role': 'assistant',
+          'model': 'claude-sonnet-5-5',
+          'content': [_text('Hi')],
+        },
+      });
+      expect(turn.model, 'claude-sonnet-5-5');
+
+      // A message that Claude Code wrote itself does not.
+      turn.add({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'msg_3',
+          'role': 'assistant',
+          'model': '<synthetic>',
+          'content': [_text('API Error')],
+        },
+      });
+      expect(turn.model, 'claude-sonnet-5-5');
+    },
+  );
 
   test('tells how long Claude has been waited for', () async {
     const asked = {

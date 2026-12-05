@@ -67,4 +67,21 @@ void main() {
       isNull,
     );
   });
+
+  test('reads the applied model and effort from settings', () {
+    final settings = SessionSettings.parse({
+      'applied': {'model': 'claude-opus-5-5', 'effort': 'high'},
+    })!;
+    expect(settings.model, 'claude-opus-5-5');
+    expect(settings.effort, 'high');
+
+    final noEffort = SessionSettings.parse({
+      'applied': {'model': 'claude-haiku-5-5', 'effort': null},
+    })!;
+    expect(noEffort.model, 'claude-haiku-5-5');
+    expect(noEffort.effort, isNull);
+
+    expect(SessionSettings.parse(null), isNull);
+    expect(SessionSettings.parse({'effective': {}}), isNull);
+  });
 }
