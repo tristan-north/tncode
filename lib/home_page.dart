@@ -15,6 +15,7 @@ import 'notes.dart';
 import 'notes_sidebar.dart';
 import 'paths.dart';
 import 'project_picker.dart';
+import 'row_heights.dart';
 import 'session_bar.dart';
 import 'session_controller.dart';
 import 'conversation.dart';
@@ -87,6 +88,10 @@ class _HomePageState extends State<HomePage> {
     }
     return _historyExtent;
   }
+
+  /// How high the rows were when they were last laid out, from which the
+  /// list guesses how long it is.
+  final _heights = RowHeights();
 
   /// Counts the conversations put on the page. Each has a list of its own.
   int _opened = 0;
@@ -164,10 +169,7 @@ class _HomePageState extends State<HomePage> {
     if (_controller.query != _query) {
       _query = _controller.query;
       _open();
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        await _scrollToBottom();
-        _opening = false;
-      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _opening = false);
     }
     setState(() {});
   }
@@ -224,19 +226,18 @@ class _HomePageState extends State<HomePage> {
             (_follow ||
                 _scroll.position.pixels >= _scroll.position.maxScrollExtent),
     };
-    if (kind != Loaded.updated) {
-      _open();
-      _opening = _follow = follow;
+    // The list keeps itself at its end while it is laid out, so there is
+    // nothing to do here but say whether it is to.
+    if (kind == Loaded.updated) {
+      if (follow) _follow = true;
+      return;
     }
+    _open();
+    _opening = _follow = follow;
     // On the first load the list stays hidden until it has settled, so a
     // list that is to open at its top does not flash its end.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (follow) {
-        await _scrollToBottom();
-      } else if (first) {
-        await _scrollToTop();
-      }
-      if (kind == Loaded.updated) return;
+      if (!follow) await _scrollToTop();
       _opening = false;
       if (mounted) setState(() => _atLatest = true);
       if (first) options.settled();
@@ -265,24 +266,7 @@ class _HomePageState extends State<HomePage> {
   /// was.
   void _send(String text, List<Uint8List> images) {
     _controller.send(text, images: images);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
-  }
-
-  /// The height that the conversation last had.
-  double? _bodyHeight;
-
-  /// Called while the conversation is laid out, at [height], before its
-  /// list is. A view that is at its end stays there when it gets less
-  /// room, as when the box under it grows for a pasted image or another
-  /// line, so that its last lines are not cut off.
-  void _keepAtEnd(double height) {
-    final changed = _bodyHeight != null && _bodyHeight != height;
-    _bodyHeight = height;
-    if (!changed || !_scroll.hasClients) return;
-    // The list still has the measures of the height before.
-    final position = _scroll.position;
-    if (position.pixels < position.maxScrollExtent) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+    _follow = true;
   }
 
   Future<void> _scrollToTop() => _scrollTo((p) => p.minScrollExtent);
@@ -345,14 +329,7 @@ class _HomePageState extends State<HomePage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(
-                            child: LayoutBuilder(
-                              builder: (context, box) {
-                                _keepAtEnd(box.maxHeight);
-                                return _buildBody();
-                              },
-                            ),
-                          ),
+                          Expanded(child: _buildBody()),
                           if (_controller.session != null)
                             Composer(
                               agent: _agent,
@@ -580,6 +557,26 @@ class _HomePageState extends State<HomePage> {
       return _rowKeys[id] ?? id;
     }
 
+    // Rows of a kind are about as high as each other for the text that
+    // each has to show, with what is around the text counted as so much
+    // text. What is folded shows one line whatever is in it.
+    RowSort sortOf(Object row) {
+      if (row is! Entry) return (row is Exchange ? 'heading' : 'working', 1);
+      final folds = const {
+        EntryKind.thinking,
+        EntryKind.tool,
+        EntryKind.note,
+      }.contains(row.kind);
+      if (folds && !_controller.isOpen(row)) return ((row.kind, 'folded'), 1);
+      // A call that is opened shows what went in and what came out.
+      final shown = row.kind == EntryKind.tool
+          ? (row.toolInput ?? '').length + (row.toolResult ?? '').length
+          : row.text.length;
+      return ((row.kind, row.images.length), shown + 200);
+    }
+
+    (Object, RowSort) measureOf(Object row) => (keyOf(row), sortOf(row));
+
     // The rows up to the last one that was there when the conversation was
     // opened are above the centre of the list, the rest below it.
     var later = 0;
@@ -608,13 +605,14 @@ class _HomePageState extends State<HomePage> {
       // The list would hand a row what the row before it at its place had
       // kept, were they not told apart: a row that came above the wave
       // would not be new to it.
+      final gap = heading && i > 0 ? 22.0 : 0.0;
       return Center(
         key: ValueKey(keyOf(row)),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: conversationMaxWidth),
           child: SmoothHeight(
             fresh: working ? workingFresh : fresh.contains(_rowId(row)),
-            gap: heading && i > 0 ? 22 : 0,
+            gap: gap,
             // A row above the centre that is opened keeps its top where it
             // is, as one below the centre does.
             onResize: i < later ? _scroll.resized : null,
@@ -625,7 +623,15 @@ class _HomePageState extends State<HomePage> {
                 bottom: last ? radius : Radius.zero,
               ),
             ),
-            child: content,
+            // Measured inside what grows, so that a row that has just come
+            // counts as what it will be and not as what it is on the way.
+            child: MeasuredRow(
+              heights: _heights,
+              id: keyOf(row),
+              sort: sortOf(row),
+              above: gap,
+              child: content,
+            ),
           ),
         ),
       );
@@ -651,9 +657,14 @@ class _HomePageState extends State<HomePage> {
                   conversationMargin,
                   0,
                 ),
-                sliver: SliverList.builder(
-                  itemCount: later,
-                  itemBuilder: (context, i) => buildRow(context, later - 1 - i),
+                sliver: SliverList(
+                  delegate: MeasuredRowsDelegate(
+                    (context, i) => buildRow(context, later - 1 - i),
+                    childCount: later,
+                    extentAfter: (i) => _heights.extentOf(
+                      items.take(later - 1 - i).map(measureOf),
+                    ),
+                  ),
                 ),
               ),
               SliverPadding(
@@ -664,9 +675,14 @@ class _HomePageState extends State<HomePage> {
                   conversationMargin,
                   12,
                 ),
-                sliver: SliverList.builder(
-                  itemCount: items.length - later,
-                  itemBuilder: (context, i) => buildRow(context, later + i),
+                sliver: SliverList(
+                  delegate: MeasuredRowsDelegate(
+                    (context, i) => buildRow(context, later + i),
+                    childCount: items.length - later,
+                    extentAfter: (i) => _heights.extentOf(
+                      items.skip(later + i + 1).map(measureOf),
+                    ),
+                  ),
                 ),
               ),
             ],
