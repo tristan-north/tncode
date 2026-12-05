@@ -304,6 +304,7 @@ class _HomePageState extends State<HomePage> {
                               canSend: _controller.canSend,
                               onSend: _send,
                               rewinder: _controller,
+                              notice: _controller.notice,
                             ),
                         ],
                       ),

@@ -380,10 +380,33 @@ void main() {
     await nextLoad();
     expect(texts(), ['one', 'Reply to one', 'three']);
     sidecar!.message({'type': 'result', 'subtype': 'success'});
+    final three = sidecar!.prompt;
     sidecar!.sent.clear();
     controller.send('four');
     await pumpEventQueue();
     expect(sidecar!.sent.single.containsKey('resumeAt'), isFalse);
+    expect(controller.notice, isNull);
+    sidecar!.message({'type': 'result', 'subtype': 'success'});
+
+    // A rewind is dropped, and said to be, when the conversation goes on
+    // from its end, as when Claude Code is used there meanwhile.
+    final again = await controller.rewindPoints();
+    expect([for (final p in again) p.text], ['one', 'three']);
+    expect(controller.rewind(again[1]), isNull);
+    await nextLoad();
+    expect(texts(), ['one', 'Reply to one']);
+    file.writeAsStringSync(
+      '${line('user', 'u9', three, 'elsewhere')}\n',
+      mode: FileMode.append,
+    );
+    await nextLoad();
+    expect(texts(), ['one', 'Reply to one', 'three', 'elsewhere']);
+    expect(controller.notice, contains('rewind was dropped'));
+    sidecar!.sent.clear();
+    controller.send('five');
+    await pumpEventQueue();
+    expect(sidecar!.sent.single.containsKey('resumeAt'), isFalse);
+    expect(controller.notice, isNull);
   });
 
   test('a row keeps its key from when Claude starts to write it, and the '

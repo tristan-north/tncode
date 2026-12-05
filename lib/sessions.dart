@@ -75,8 +75,19 @@ class SessionStore {
   /// before until then, so until then it is left out by reading.
   void rewind(SessionInfo session, String head) {
     _rewinds[session.path] = _Rewind(head);
+    _overtaken.remove(session.path);
     _parsed.remove(session.path);
   }
+
+  /// The paths of the sessions whose rewind was dropped because the
+  /// conversation went on from its end and not from where it was rewound
+  /// to, as when Claude Code is used there meanwhile, and of which
+  /// [takeOvertaken] has not told yet.
+  final _overtaken = <String>{};
+
+  /// Whether the rewind of the session at [path] was dropped because the
+  /// conversation went on from its end. Tells so once.
+  bool takeOvertaken(String? path) => _overtaken.remove(path);
 
   /// Every session, most recently active first, as of the last [refresh].
   List<SessionInfo> sessions = const [];
@@ -162,6 +173,7 @@ class SessionStore {
             // The transcript has been written to: it tells by itself now
             // what was left behind.
             _rewinds.remove(session.path);
+            if (read.overtaken) _overtaken.add(session.path);
           }
         }
         parsed = _Parsed.read(session, count, read);
@@ -385,6 +397,7 @@ typedef _Read = ({
   _Mark? mark,
   String? lastId,
   bool rewound,
+  bool overtaken,
 });
 
 /// The latest exchanges of [session], enough of them to have [count] that
@@ -399,6 +412,7 @@ _Read _read(SessionInfo session, int count, [_Sought? rewind]) {
     mark: null,
     lastId: rewind?.tail,
     rewound: rewind != null,
+    overtaken: false,
   );
   final RandomAccessFile file;
   try {
@@ -436,6 +450,7 @@ _Read _read(SessionInfo session, int count, [_Sought? rewind]) {
           mark: mark,
           lastId: reader.lastId,
           rewound: reader.rewound,
+          overtaken: reader.overtaken,
         );
       }
       // Some of the prompts were bare commands: read further back for as
@@ -680,6 +695,15 @@ class _TranscriptReader {
   /// then so whatever is in it.
   bool _rewoundPast = false;
 
+  /// Whether the rewind that was given does not hold because the
+  /// conversation went on from its end, and not from where it was rewound
+  /// to: the line that was the last one then is still of the conversation.
+  bool overtaken = false;
+
+  /// Whether that line is still to be found, to tell which of the two it
+  /// was. It is not far back: only what was written since comes after it.
+  late bool _seeksTail = _rewind?.tail != null;
+
   /// Where the part of the file that is not read yet ends.
   int _end;
 
@@ -710,7 +734,8 @@ class _TranscriptReader {
   /// Reads further back until [messages] has [wanted] prompts, or the file
   /// has been read.
   void read(int wanted) {
-    while (_end > 0 && (prompts < wanted || _passed != null)) {
+    while (_end > 0 &&
+        (prompts < wanted || _passed != null || (_seeksTail && !rewound))) {
       final bytes = _lines.lineBefore(_end);
       _end -= bytes.length + 1;
       final line = _markedLine(bytes, 0, bytes.length);
@@ -739,6 +764,8 @@ class _TranscriptReader {
       }
     }
     final passed = _passed;
+    // Found among what is passed, the line was left behind.
+    if (id is String && id == _rewind?.tail) _seeksTail = false;
     if (id is! String) {
       // Not a line of the conversation's chain. Claude Code writes none
       // such that is a message.
@@ -759,6 +786,10 @@ class _TranscriptReader {
       _passed = [];
       if (shown) _keep(json, _passed!);
       return;
+    }
+    if (id == _rewind?.tail) {
+      _seeksTail = false;
+      overtaken = !rewound;
     }
     final parent = json['parentUuid'];
     _follows = parent is String ? parent : null;

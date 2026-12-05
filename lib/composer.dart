@@ -48,6 +48,7 @@ class Composer extends StatefulWidget {
     required this.canSend,
     required this.onSend,
     required this.rewinder,
+    this.notice,
   });
 
   final Agent agent;
@@ -68,6 +69,9 @@ class Composer extends StatefulWidget {
 
   /// What `/rewind` is done with.
   final Rewinder rewinder;
+
+  /// What to know of the session that is shown, which is said over the box.
+  final String? notice;
 
   /// The command that rewinds, which Claude Code does not have for the SDK.
   static const rewindCommand = SlashCommand(
@@ -391,6 +395,17 @@ class _ComposerState extends State<Composer> {
                         ),
                       ),
                     if (notice != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          notice,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    if (widget.notice case final notice?)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: Text(

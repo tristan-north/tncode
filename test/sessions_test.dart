@@ -720,6 +720,7 @@ void main() {
       add(file, [_user('Five', at('u5', 'a2'))]);
       expect(await prompts(store), ['One', 'Two', 'Five']);
       expect(store.resumeAt(store.sessions.single.path), isNull);
+      expect(store.takeOvertaken(store.sessions.single.path), isFalse);
       add(file, [
         _assistant([_text('Reply to Five')], at('a5', 'u5')),
         _user('Six', at('u6', 'a5')),
@@ -736,7 +737,28 @@ void main() {
       // As when Claude Code is used there meanwhile.
       add(file, [_user('Five', at('u5', 'a4'))]);
       expect(await prompts(store), ['Three', 'Four', 'Five']);
-      expect(store.resumeAt(store.sessions.single.path), isNull);
+      final path = store.sessions.single.path;
+      expect(store.resumeAt(path), isNull);
+      // Which is told once.
+      expect(store.takeOvertaken(path), isTrue);
+      expect(store.takeOvertaken(path), isFalse);
+    });
+
+    test('tells so however much was said from its end since', () async {
+      final file = write('s', four());
+      final store = await load();
+      store.rewind(store.sessions.single, 'a2');
+      expect(await prompts(store), ['One', 'Two']);
+
+      // More prompts than are read for the page.
+      add(file, [
+        for (var i = 5; i < 12; i++) ...[
+          _user('Prompt $i', at('u$i', 'a${i - 1}')),
+          _assistant([_text('Reply $i')], at('a$i', 'u$i')),
+        ],
+      ]);
+      expect(await prompts(store), ['Prompt 9', 'Prompt 10', 'Prompt 11']);
+      expect(store.takeOvertaken(store.sessions.single.path), isTrue);
     });
   });
 

@@ -131,6 +131,12 @@ class SessionController extends ChangeNotifier implements Rewinder {
   String? _session;
   String? _shownSession;
 
+  /// What to know of the session that is shown: that a rewind of it was
+  /// dropped. Null when there is nothing, and from when the next prompt is
+  /// sent or another session is shown.
+  String? get notice => _notice;
+  String? _notice;
+
   /// Every project, by directory, the one with the latest message first.
   List<String> get projects => _projects;
   List<String> _projects = const [];
@@ -216,6 +222,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
   void send(String text, {List<Uint8List> images = const []}) {
     final session = _shownInfo;
     if (!canSend || session == null) return;
+    _notice = null;
     // A session that was rewound goes on from where it was rewound to,
     // until its transcript shows that it has.
     agent!.send(
@@ -247,6 +254,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
     // The prompt that was sent last from here is one of those left behind.
     agent.forget(session.path);
     _store.rewind(session, head);
+    _notice = null;
     _rewound = true;
     _load();
     return null;
@@ -380,6 +388,13 @@ class SessionController extends ChangeNotifier implements Rewinder {
       _projects = {for (final s in sessions) s.projectDir}.toList();
       _session = _shownSession = session?.path;
       _error = null;
+      if (_store.takeOvertaken(session?.path)) {
+        _notice =
+            'The rewind was dropped: this conversation has gone on from its '
+            'end elsewhere, and the next prompt goes on from there.';
+      } else if (switched) {
+        _notice = null;
+      }
       if (!same) _updateRows();
       notifyListeners();
       if (same) return;
