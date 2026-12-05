@@ -662,6 +662,84 @@ void main() {
     });
   });
 
+  group('a session that is rewound here', () {
+    void add(File file, List<String> lines) =>
+        file.writeAsStringSync('${lines.join('\n')}\n', mode: FileMode.append);
+
+    Future<List<String>> prompts(SessionStore store) async {
+      await store.refresh();
+      final recent = await store.recentExchanges(store.sessions.single, 3);
+      return [for (final e in recent) e.prompt.text];
+    }
+
+    /// Four prompts, each of which follows the reply to the one before.
+    List<String> four() => [
+      for (final (i, name) in ['One', 'Two', 'Three', 'Four'].indexed) ...[
+        _user(name, at('u${i + 1}', i == 0 ? null : 'a$i')),
+        _assistant([_text('Reply to $name')], at('a${i + 1}', 'u${i + 1}')),
+      ],
+    ];
+
+    test('ends where it was rewound to, and is read further back', () async {
+      write('s', four());
+      final store = await load();
+      final path = store.sessions.single.path;
+      expect(await prompts(store), ['Two', 'Three', 'Four']);
+      expect(store.resumeAt(path), isNull);
+
+      store.rewind(store.sessions.single, 'a3');
+      expect(store.resumeAt(path), 'a3');
+      expect(await prompts(store), ['One', 'Two', 'Three']);
+      store.rewind(store.sessions.single, 'a1');
+      expect(await prompts(store), ['One']);
+      final points = await store.rewindPoints(store.sessions.single);
+      expect([for (final p in points) p.id], ['u1']);
+      expect(store.resumeAt(path), 'a1');
+    });
+
+    test('stays so while nothing is said in it', () async {
+      final file = write('s', four());
+      final store = await load();
+      store.rewind(store.sessions.single, 'a2');
+      expect(await prompts(store), ['One', 'Two']);
+
+      add(file, [
+        jsonEncode({'type': 'ai-title', 'aiTitle': 'Counting'}),
+      ]);
+      expect(await prompts(store), ['One', 'Two']);
+      expect(store.sessions.single.title, 'Counting');
+      expect(store.resumeAt(store.sessions.single.path), 'a2');
+    });
+
+    test('is as its transcript tells once that goes on from there', () async {
+      final file = write('s', four());
+      final store = await load();
+      store.rewind(store.sessions.single, 'a2');
+      expect(await prompts(store), ['One', 'Two']);
+
+      add(file, [_user('Five', at('u5', 'a2'))]);
+      expect(await prompts(store), ['One', 'Two', 'Five']);
+      expect(store.resumeAt(store.sessions.single.path), isNull);
+      add(file, [
+        _assistant([_text('Reply to Five')], at('a5', 'u5')),
+        _user('Six', at('u6', 'a5')),
+      ]);
+      expect(await prompts(store), ['Two', 'Five', 'Six']);
+    });
+
+    test('is not rewound once its transcript goes on from its end', () async {
+      final file = write('s', four());
+      final store = await load();
+      store.rewind(store.sessions.single, 'a2');
+      expect(await prompts(store), ['One', 'Two']);
+
+      // As when Claude Code is used there meanwhile.
+      add(file, [_user('Five', at('u5', 'a4'))]);
+      expect(await prompts(store), ['Three', 'Four', 'Five']);
+      expect(store.resumeAt(store.sessions.single.path), isNull);
+    });
+  });
+
   test('a home directory at the start of a path is shortened', () {
     final home = homeDir();
     if (home == null || home == '/') return;

@@ -334,6 +334,60 @@ void main() {
     expect(controller.isOpen(again), isTrue);
   });
 
+  test('a rewind leaves out what follows, and the next prompt goes on from '
+      'there', () async {
+    _FakeSidecar? sidecar;
+    final agent = Agent(
+      start: ({required onMessage, required onExit}) async =>
+          sidecar = _FakeSidecar(onMessage),
+    );
+    addTearDown(agent.dispose);
+    String line(String type, String id, String? parent, Object content) =>
+        jsonEncode({
+          'type': type,
+          'uuid': id,
+          'parentUuid': parent,
+          'timestamp': _stamp(),
+          'cwd': root.path,
+          'message': {'role': type, 'content': content},
+        });
+    final file = write('a', [
+      line('user', 'u1', null, 'one'),
+      line('assistant', 'a1', 'u1', [_text('Reply to one')]),
+      line('user', 'u2', 'a1', 'two'),
+      line('assistant', 'a2', 'u2', [_text('Reply to two')]),
+    ]);
+    await start(agent: agent);
+    expect(texts(), ['one', 'Reply to one', 'two', 'Reply to two']);
+
+    final points = await controller.rewindPoints();
+    expect([for (final p in points) p.text], ['one', 'two']);
+    expect(controller.rewind(points.first), isNotNull);
+    expect(controller.rewind(points.last), isNull);
+    await nextLoad();
+    expect(loads.last, Loaded.switched);
+    expect(texts(), ['one', 'Reply to one']);
+    expect([for (final p in await controller.rewindPoints()) p.text], ['one']);
+
+    controller.send('three');
+    await pumpEventQueue();
+    expect(sidecar!.sent.single['resumeAt'], 'a1');
+    expect(texts(), ['one', 'Reply to one', 'three']);
+
+    // Claude Code writes the prompt after the line it was rewound to.
+    file.writeAsStringSync(
+      '${line('user', sidecar!.prompt, 'a1', 'three')}\n',
+      mode: FileMode.append,
+    );
+    await nextLoad();
+    expect(texts(), ['one', 'Reply to one', 'three']);
+    sidecar!.message({'type': 'result', 'subtype': 'success'});
+    sidecar!.sent.clear();
+    controller.send('four');
+    await pumpEventQueue();
+    expect(sidecar!.sent.single.containsKey('resumeAt'), isFalse);
+  });
+
   test('shows a turn in its own session alone', () async {
     _FakeSidecar? sidecar;
     final agent = Agent(

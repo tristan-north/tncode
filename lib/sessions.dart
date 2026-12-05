@@ -60,6 +60,24 @@ class SessionStore {
   static const _parsedCount = 6;
   bool _loaded = false;
 
+  /// The rewind of each session that has been rewound here and not written
+  /// to since, by path.
+  final _rewinds = <String, _Rewind>{};
+
+  /// The id of the line of its transcript that the next prompt of the
+  /// session at [path] goes on from, when it has been rewound here and not
+  /// written to since. Null when it goes on from its end.
+  String? resumeAt(String? path) => _rewinds[path]?.head;
+
+  /// Has the conversation of [session] end at the line of its transcript
+  /// with the id [head]: what follows that line is left behind, as it is
+  /// when Claude Code is next started there. The transcript holds it as
+  /// before until then, so until then it is left out by reading.
+  void rewind(SessionInfo session, String head) {
+    _rewinds[session.path] = _Rewind(head);
+    _parsed.remove(session.path);
+  }
+
   /// Every session, most recently active first, as of the last [refresh].
   List<SessionInfo> sessions = const [];
 
@@ -121,18 +139,42 @@ class SessionStore {
   /// the same objects as then. So are those of a session that has grown,
   /// but for the ones that what was added is part of.
   Future<List<Exchange>> recentExchanges(SessionInfo session, int count) async {
-    final before = _parsed.remove(session.path);
-    _Parsed? parsed;
-    if (before != null && before.count == count) {
-      // A session that has changed has another [SessionInfo].
-      parsed = identical(before.info, session)
-          ? before
-          : await _grown(before, session);
+    for (;;) {
+      final rewind = _rewinds[session.path];
+      final before = _parsed.remove(session.path);
+      _Parsed? parsed;
+      if (before != null && before.count == count) {
+        // A session that has changed has another [SessionInfo]. Whether a
+        // rewind still holds for one that has is told by reading it from
+        // its end.
+        parsed = identical(before.info, session)
+            ? before
+            : rewind == null
+            ? await _grown(before, session)
+            : null;
+      }
+      if (parsed == null) {
+        final read = await _runRead(session, count, rewind?.sought);
+        if (identical(rewind, _rewinds[session.path]) && rewind != null) {
+          if (read.rewound) {
+            rewind.tail = read.lastId;
+          } else {
+            // The transcript has been written to: it tells by itself now
+            // what was left behind.
+            _rewinds.remove(session.path);
+          }
+        }
+        parsed = _Parsed.read(session, count, read);
+      }
+      // The session was rewound while it was read: read it again.
+      if (!identical(rewind, _rewinds[session.path]) &&
+          _rewinds[session.path] != null) {
+        continue;
+      }
+      _parsed[session.path] = parsed;
+      if (_parsed.length > _parsedCount) _parsed.remove(_parsed.keys.first);
+      return parsed.exchanges;
     }
-    parsed ??= _Parsed.read(session, count, await _runRead(session, count));
-    _parsed[session.path] = parsed;
-    if (_parsed.length > _parsedCount) _parsed.remove(_parsed.keys.first);
-    return parsed.exchanges;
   }
 
   /// What [before] becomes with what its transcript has been added to since
@@ -153,8 +195,30 @@ class SessionStore {
   /// The prompts of [session] that it can be rewound to, the oldest first.
   /// The whole transcript is read for them.
   Future<List<RewindPoint>> rewindPoints(SessionInfo session) =>
-      _runRewindPoints(session.path);
+      _runRewindPoints(session.path, _rewinds[session.path]?.sought);
 }
+
+/// A rewind made here of a session that has not been written to since.
+class _Rewind {
+  _Rewind(this.head);
+
+  /// The id of the line that the conversation ends at.
+  final String head;
+
+  /// The id of the last line of the transcript's chain when it was first
+  /// read after the rewind. The rewind holds for as long as that is the
+  /// last line. Null until that read.
+  String? tail;
+
+  /// What a read is to look for.
+  _Sought get sought => (head: head, tail: tail);
+}
+
+/// What tells a read of a transcript of a rewind made here: the conversation
+/// ends at the line with the id [head], if the last line of the transcript's
+/// chain is still the one with the id [tail], or whichever it is when that
+/// is null.
+typedef _Sought = ({String head, String? tail});
 
 // The work for other isolates is started from top-level functions, so that
 // the closures sent to them cannot capture the store.
@@ -165,8 +229,8 @@ Future<Map<String, _Stamp>> _runStamps(String root) =>
 Future<List<_ScanResult>> _runScan(List<_ScanJob> jobs) =>
     Isolate.run(() => _scanSessions(jobs));
 
-Future<_Read> _runRead(SessionInfo session, int count) =>
-    Isolate.run(() => _read(session, count));
+Future<_Read> _runRead(SessionInfo session, int count, _Sought? rewind) =>
+    Isolate.run(() => _read(session, count, rewind));
 
 Future<_Added?> _runAdded(
   String path,
@@ -175,8 +239,8 @@ Future<_Added?> _runAdded(
   List<String> pending,
 ) => Isolate.run(() => _added(path, mark, lastId, pending));
 
-Future<List<RewindPoint>> _runRewindPoints(String path) =>
-    Isolate.run(() => _rewindPoints(path));
+Future<List<RewindPoint>> _runRewindPoints(String path, _Sought? rewind) =>
+    Isolate.run(() => _rewindPoints(path, rewind));
 
 /// Tells when a transcript may have changed, by watching the projects
 /// directory and each project's directory in it.
@@ -314,16 +378,28 @@ bool _isShown(Map<String, dynamic> json) {
 /// What reading the end of a transcript gave: the exchanges of the part
 /// that was read, the oldest first and bare commands among them, how far
 /// the file was read, and the id of the last line of the conversation's
-/// chain. Without a mark when the file could not be read.
-typedef _Read = ({List<Exchange> all, _Mark? mark, String? lastId});
+/// chain, and whether the rewind that was looked for still held. Without a
+/// mark when the file could not be read.
+typedef _Read = ({
+  List<Exchange> all,
+  _Mark? mark,
+  String? lastId,
+  bool rewound,
+});
 
 /// The latest exchanges of [session], enough of them to have [count] that
 /// are not bare commands.
 ///
 /// A transcript can be many megabytes, most of them pictures that tools
 /// gave back, so it is read from its end and only as far back as it takes.
-_Read _read(SessionInfo session, int count) {
-  const unreadable = (all: <Exchange>[], mark: null, lastId: null);
+_Read _read(SessionInfo session, int count, [_Sought? rewind]) {
+  // A file that cannot be read says nothing of its rewind, which stays.
+  final unreadable = (
+    all: <Exchange>[],
+    mark: null,
+    lastId: rewind?.tail,
+    rewound: rewind != null,
+  );
   final RandomAccessFile file;
   try {
     file = File(session.path).openSync();
@@ -334,7 +410,7 @@ _Read _read(SessionInfo session, int count) {
     final lines = _LinesFromEnd(file);
     final end = lines.wholeEnd();
     final mark = lines.markAt(end);
-    final reader = _TranscriptReader(lines, end);
+    final reader = _TranscriptReader(lines, end, rewind);
     for (var wanted = count; ;) {
       reader.read(wanted);
       final conversation = ConversationBuilder();
@@ -355,7 +431,12 @@ _Read _read(SessionInfo session, int count) {
       }
       final shown = exchanges.where((e) => !e.isBareCommand).length;
       if (shown >= count || reader.atStart) {
-        return (all: exchanges, mark: mark, lastId: reader.lastId);
+        return (
+          all: exchanges,
+          mark: mark,
+          lastId: reader.lastId,
+          rewound: reader.rewound,
+        );
       }
       // Some of the prompts were bare commands: read further back for as
       // many more.
@@ -579,11 +660,25 @@ class _LinesFromEnd {
 /// in the file. A line can also follow an older one without any prompt
 /// between them, as the results of tool calls made at once do, and then
 /// nothing is left out.
+///
+/// A rewind made here is not in the file until the next prompt is sent. It
+/// is given as [_rewind], and what follows the line that it names is left
+/// out in the same way.
 class _TranscriptReader {
   /// Reads the lines before [_end].
-  _TranscriptReader(this._lines, this._end);
+  _TranscriptReader(this._lines, this._end, [this._rewind]);
 
   final _LinesFromEnd _lines;
+  final _Sought? _rewind;
+
+  /// Whether the rewind that was given holds: the file has not been written
+  /// to since it was made. Settled by the first line of the chain that is
+  /// read.
+  bool rewound = false;
+
+  /// Whether what is being passed was left behind by that rewind, which is
+  /// then so whatever is in it.
+  bool _rewoundPast = false;
 
   /// Where the part of the file that is not read yet ends.
   int _end;
@@ -631,8 +726,19 @@ class _TranscriptReader {
   void _add(Map<String, dynamic> json) {
     final shown = _isShown(json);
     final id = json['uuid'];
+    if (id is String && lastId == null) {
+      lastId = id;
+      final rewind = _rewind;
+      if (rewind != null && (rewind.tail == null || rewind.tail == id)) {
+        rewound = true;
+        if (id != rewind.head) {
+          _follows = rewind.head;
+          _passed = [];
+          _rewoundPast = true;
+        }
+      }
+    }
     final passed = _passed;
-    if (id is String) lastId ??= id;
     if (id is! String) {
       // Not a line of the conversation's chain. Claude Code writes none
       // such that is a message.
@@ -645,9 +751,10 @@ class _TranscriptReader {
     }
     if (passed != null) {
       // What was passed was left behind if a prompt is in it.
-      if (_passedPrompts == 0) _keepPassed();
+      if (_passedPrompts == 0 && !_rewoundPast) _keepPassed();
       _passed = null;
       _passedPrompts = 0;
+      _rewoundPast = false;
     } else if (_follows != null && id != _follows) {
       _passed = [];
       if (shown) _keep(json, _passed!);
@@ -704,15 +811,16 @@ class RewindPoint {
 }
 
 /// The prompts of the transcript at [path], the oldest first, without those
-/// that a rewind has left behind.
-List<RewindPoint> _rewindPoints(String path) {
+/// that a rewind has left behind, [rewind] among them if it holds.
+List<RewindPoint> _rewindPoints(String path, [_Sought? rewind]) {
   final _TranscriptReader reader;
   try {
     final file = File(path).openSync();
     try {
       final lines = _LinesFromEnd(file);
       // 1 << 62 prompts are more than a file has.
-      reader = _TranscriptReader(lines, lines.wholeEnd())..read(1 << 62);
+      reader = _TranscriptReader(lines, lines.wholeEnd(), rewind)
+        ..read(1 << 62);
     } finally {
       file.closeSync();
     }

@@ -95,36 +95,12 @@ class Agent extends ChangeNotifier {
     }
   }
 
-  /// The line of the transcript that the next prompt of each session goes
-  /// on from, for a session that has been rewound and not sent to since.
-  final _resumeAt = <String, String>{};
-
-  /// For each session that has been rewound, from when to when the prompts
-  /// were sent that were left behind.
-  final _leftBehind = <String, List<(DateTime, DateTime)>>{};
-
-  /// Whether a prompt of the session at [path] that was sent at [time] has
-  /// been left behind by a rewind made here. The transcript holds such a
-  /// prompt as before, until the next one is sent.
-  bool leftBehind(String? path, DateTime? time) =>
-      time != null &&
-      (_leftBehind[path] ?? const []).any(
-        (range) => !time.isBefore(range.$1) && time.isBefore(range.$2),
-      );
-
-  /// Has the conversation of [session] go on from before [point] was sent:
-  /// that prompt and all since are left behind, and Claude knows nothing of
-  /// them when the next prompt is sent. Returns false when that cannot be
-  /// done: while Claude is at work, and for a prompt that follows nothing.
-  bool rewindConversation(SessionInfo session, RewindPoint point) {
-    final parent = point.parent;
-    final time = point.time;
-    if (busyIn(session.path) || parent == null || time == null) return false;
-    _resumeAt[session.path] = parent;
-    (_leftBehind[session.path] ??= []).add((time, DateTime.now()));
-    // The prompt that was sent last from here is one of those left behind.
-    _turns.remove(session.path);
-    _notifyNow();
+  /// Forgets the prompt that was sent last in the session at [path], and
+  /// its replies, which a rewind of the session has left behind. Returns
+  /// false when Claude is at work there, and nothing is forgotten.
+  bool forget(String path) {
+    if (busyIn(path)) return false;
+    if (_turns.remove(path) != null) _notifyNow();
     return true;
   }
 
@@ -175,11 +151,14 @@ class Agent extends ChangeNotifier {
   }
 
   /// Sends [text] as the next prompt of [session], with [images], which are
-  /// PNG files.
+  /// PNG files. The conversation goes on from the line of the transcript
+  /// with the id [resumeAt], if one is given, and what came after that line
+  /// is left behind: a rewind. Otherwise it goes on from its end.
   Future<void> send(
     SessionInfo session,
     String text, {
     List<Uint8List> images = const [],
+    String? resumeAt,
   }) async {
     if (busyIn(session.path)) return;
     final known = _settings[session.path];
@@ -214,7 +193,7 @@ class Agent extends ChangeNotifier {
           ],
         'cwd': session.projectDir,
         'session': session.id,
-        'resumeAt': ?_resumeAt[session.path],
+        'resumeAt': ?resumeAt,
       });
       return;
     }
@@ -299,9 +278,6 @@ class Agent extends ChangeNotifier {
           return _notifyNow();
         }
         final changed = turn.add(sdkMessage);
-        // Claude Code has started from where the session was rewound to, and
-        // writes what follows there.
-        if (turn.startup != null) _resumeAt.remove(turn.session.path);
         if (!changed) return;
         if (sdkMessage['type'] == 'stream_event') {
           _notifySoon();

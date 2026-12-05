@@ -177,18 +177,21 @@ class SessionController extends ChangeNotifier implements Rewinder {
   void send(String text, {List<Uint8List> images = const []}) {
     final session = _shownInfo;
     if (!canSend || session == null) return;
-    agent!.send(session, text, images: images);
+    // A session that was rewound goes on from where it was rewound to,
+    // until its transcript shows that it has.
+    agent!.send(
+      session,
+      text,
+      images: images,
+      resumeAt: _store.resumeAt(session.path),
+    );
   }
 
   @override
   Future<List<RewindPoint>> rewindPoints() async {
     final session = _shownInfo;
     if (session == null) return const [];
-    final points = await _store.rewindPoints(session);
-    return [
-      for (final point in points)
-        if (!(agent?.leftBehind(session.path, point.time) ?? false)) point,
-    ];
+    return _store.rewindPoints(session);
   }
 
   @override
@@ -197,12 +200,22 @@ class SessionController extends ChangeNotifier implements Rewinder {
     final agent = this.agent;
     if (session == null || agent == null) return 'No session is shown';
     if (!canSend) return 'Claude is at work in this session';
-    if (!agent.rewindConversation(session, point)) {
+    final head = point.parent;
+    if (head == null) {
       return 'The conversation cannot be rewound to before the prompt that '
           'it starts with';
     }
+    // The prompt that was sent last from here is one of those left behind.
+    agent.forget(session.path);
+    _store.rewind(session, head);
+    _rewound = true;
+    _load();
     return null;
   }
+
+  /// Whether the session that is shown has been rewound and not read since.
+  /// Its transcript is as it was, and is read again for what is left.
+  bool _rewound = false;
 
   /// How long a session that is being written to goes before it is asked
   /// again how full its context is. Claude Code is started for each asking.
@@ -270,7 +283,9 @@ class SessionController extends ChangeNotifier implements Rewinder {
       final changed = await _store.refresh();
       if (_disposed) return;
       final first = _exchanges == null;
-      if (!changed && !first && _session == _shownSession) return;
+      final rewound = _rewound;
+      _rewound = false;
+      if (!changed && !first && _session == _shownSession && !rewound) return;
       var sessions = _store.sessions;
       // A session named on the command line is shown alone.
       final wanted = onlySession;
@@ -298,7 +313,9 @@ class SessionController extends ChangeNotifier implements Rewinder {
           sessions.firstOrNull;
       final shown = sessions.take(_sessionCount).toList();
       if (session != null && !shown.contains(session)) shown.last = session;
-      final switched = !first && session?.path != _shownSession;
+      // What is left of a conversation that was rewound is opened as
+      // another one is, at its end.
+      final switched = !first && (session?.path != _shownSession || rewound);
 
       final exchanges = session == null
           ? const <Exchange>[]
@@ -345,7 +362,12 @@ class SessionController extends ChangeNotifier implements Rewinder {
       _loading = false;
       if (_stale) {
         _stale = false;
-        _scheduleLoad();
+        // A rewind is shown at once.
+        if (_rewound && !_disposed) {
+          _load();
+        } else {
+          _scheduleLoad();
+        }
       }
     }
   }
@@ -359,13 +381,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
     final rows = <Object>[];
     var entryCount = 0;
     final turn = agent?.turnFor(_shownSession);
-    // The transcript holds what a rewind left behind until the next prompt
-    // is sent.
-    final loaded = [
-      for (final exchange in _exchanges ?? const <Exchange>[])
-        if (!(agent?.leftBehind(_shownSession, exchange.prompt.time) ?? false))
-          exchange,
-    ];
+    final loaded = _exchanges ?? const <Exchange>[];
     _shown = turn != null ? turn.among(loaded) : loaded;
     for (final exchange in _shown) {
       final entries = [
