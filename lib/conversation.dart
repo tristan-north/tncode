@@ -75,6 +75,22 @@ class Entry {
   /// done. Only a turn that is under way has these: a transcript keeps them
   /// in a file of their own, which is not read.
   final List<Entry> children = [];
+
+  /// This call with the result that [from] has, as another entry.
+  Entry withResultOf(Entry from) =>
+      Entry(
+          kind,
+          text,
+          id: id,
+          time: time,
+          images: images,
+          toolName: toolName,
+          toolInput: toolInput,
+        )
+        ..toolResult = from.toolResult
+        ..toolError = from.toolError
+        ..toolDenied = from.toolDenied
+        ..children.addAll(children);
 }
 
 const _maxResultChars = 20000;
@@ -109,6 +125,12 @@ class ConversationBuilder {
 
   /// The tool calls so far, by id, for their results to be added to.
   final _tools = <String, Entry>{};
+
+  /// Has the result of the call with the id [call], which was made before
+  /// the messages given here, put on the entry returned. The entry is not
+  /// among [entries] and has nothing else of the call.
+  Entry awaitResult(String call) =>
+      _tools[call] = toolCall(id: call, name: null, input: null);
 
   /// Where the entries of [json] go: under the call that started the
   /// subagent, for a message of a subagent.

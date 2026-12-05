@@ -69,6 +69,19 @@ void main() {
     return store.recentExchanges(store.sessions.single, 100);
   }
 
+  /// A line of the conversation's chain.
+  Map<String, Object?> at(String id, String? parent) => {
+    'uuid': id,
+    'parentUuid': parent,
+  };
+
+  /// A line that is no message, as Claude Code writes when a turn ends.
+  String system(String id, String? parent) => jsonEncode({
+    'type': 'system',
+    'subtype': 'stop_hook_summary',
+    ...at(id, parent),
+  });
+
   group('the session list', () {
     test('names a session by its title, or else its first prompt', () async {
       write('prompted', [
@@ -403,19 +416,6 @@ void main() {
   });
 
   group('a transcript that was rewound', () {
-    /// A line of the conversation's chain.
-    Map<String, Object?> at(String id, String? parent) => {
-      'uuid': id,
-      'parentUuid': parent,
-    };
-
-    /// A line that is no message, as Claude Code writes when a turn ends.
-    String system(String id, String? parent) => jsonEncode({
-      'type': 'system',
-      'subtype': 'stop_hook_summary',
-      ...at(id, parent),
-    });
-
     // The second prompt and the third were left behind by the fourth, which
     // follows the end of the first prompt's turn.
     List<String> rewound() => [
@@ -483,6 +483,182 @@ void main() {
         [('u1', null, 'One'), ('u4', 's1', 'Four')],
       );
       expect(points.first.time, isNotNull);
+    });
+  });
+
+  group('a transcript that grows', () {
+    void add(File file, List<String> lines) =>
+        file.writeAsStringSync('${lines.join('\n')}\n', mode: FileMode.append);
+
+    Map<String, Object?> call(String id) => {
+      'type': 'tool_use',
+      'id': id,
+      'name': 'Bash',
+      'input': {'command': id},
+    };
+
+    /// The latest exchanges, as many as three, after reading what is new.
+    Future<List<Exchange>> recent(SessionStore store) async {
+      await store.refresh();
+      return store.recentExchanges(store.sessions.single, 3);
+    }
+
+    test('keeps the exchanges that nothing was added to', () async {
+      final file = write('s', [
+        _user('One', at('u1', null)),
+        _assistant([_text('First')], at('a1', 'u1')),
+        _user('Two', at('u2', 'a1')),
+        _assistant([call('t1')], at('a2', 'u2')),
+      ]);
+      final store = await load();
+      final before = await recent(store);
+
+      add(file, [
+        _user([
+          {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'out'},
+        ], at('r1', 'a2')),
+        _assistant([_text('Second')], at('a3', 'r1')),
+      ]);
+      var after = await recent(store);
+      expect(after.first, same(before.first));
+      expect(after.last, isNot(same(before.last)));
+      expect(after.last.prompt, same(before.last.prompt));
+      // The call that got its result is another entry with the same name.
+      final called = after.last.replies.first;
+      expect(called, isNot(same(before.last.replies.first)));
+      expect(called.id, 't1');
+      expect(called.toolInput, 't1');
+      expect(called.toolResult, 'out');
+      expect(before.last.replies.single.toolResult, isNull);
+      expect(after.last.replies.last.text, 'Second');
+
+      add(file, [
+        system('s1', 'a3'),
+        _user('Three', at('u3', 's1')),
+        _user('Four', at('u4', 'u3')),
+      ]);
+      final later = await recent(store);
+      expect([for (final e in later) e.prompt.text], ['Two', 'Three', 'Four']);
+      expect(later.first, same(after.last));
+      after = later;
+
+      // A line that is no message changes nothing on the page.
+      add(file, [system('s2', 'u4')]);
+      final still = await recent(store);
+      expect(still.length, 3);
+      for (final (i, exchange) in still.indexed) {
+        expect(exchange, same(after[i]));
+      }
+    });
+
+    test('shows a command once Claude has answered it', () async {
+      final file = write('s', [
+        _user('One', at('u1', null)),
+        _assistant([_text('First')], at('a1', 'u1')),
+        _user('/compact', at('u2', 'a1')),
+      ]);
+      final store = await load();
+      expect([for (final e in await recent(store)) e.prompt.text], ['One']);
+
+      add(file, [
+        _assistant([_text('Done')], at('a2', 'u2')),
+      ]);
+      final after = await recent(store);
+      expect([for (final e in after) e.prompt.text], ['One', '/compact']);
+      expect(after.first.replies.single.text, 'First');
+      expect(after.last.replies.single.text, 'Done');
+    });
+
+    test('takes a line only when it is whole', () async {
+      final file = write('s', [_user('One', at('u1', null))]);
+      final store = await load();
+      await recent(store);
+
+      final reply = _assistant([_text('First')], at('a1', 'u1'));
+      file.writeAsStringSync(reply.substring(0, 40), mode: FileMode.append);
+      expect((await recent(store)).single.replies, isEmpty);
+      file.writeAsStringSync('${reply.substring(40)}\n', mode: FileMode.append);
+      expect((await recent(store)).single.replies.single.text, 'First');
+    });
+
+    test('leaves out what a rewind left behind', () async {
+      final file = write('s', [
+        _user('One', at('u1', null)),
+        _assistant([_text('First')], at('a1', 'u1')),
+        _user('Two', at('u2', 'a1')),
+        _assistant([_text('Second')], at('a2', 'u2')),
+      ]);
+      final store = await load();
+      await recent(store);
+
+      add(file, [
+        _user('Three', at('u3', 'a1')),
+        _assistant([_text('Third')], at('a3', 'u3')),
+      ]);
+      final after = await recent(store);
+      expect([for (final e in after) e.prompt.text], ['One', 'Three']);
+    });
+
+    test('has its new title, on every exchange', () async {
+      final file = write('s', [
+        _user('One', at('u1', null)),
+        _assistant([_text('First')], at('a1', 'u1')),
+        _user('Two', at('u2', 'a1')),
+      ]);
+      final store = await load();
+      await recent(store);
+      expect(store.sessions.single.title, 'One');
+
+      add(file, [
+        jsonEncode({'type': 'ai-title', 'aiTitle': 'Counting'}),
+      ]);
+      final after = await recent(store);
+      expect(store.sessions.single.title, 'Counting');
+      expect(
+        [for (final e in after) e.session.title],
+        ['Counting', 'Counting'],
+      );
+    });
+
+    test('is read afresh when it is another file', () async {
+      final file = write('s', [
+        _user('One', at('u1', null)),
+        _assistant([_text('First')], at('a1', 'u1')),
+      ]);
+      final store = await load();
+      await recent(store);
+
+      // Longer than it was, and not the same up to where it was read.
+      file.writeAsStringSync(
+        '${[
+          _user('Other', at('v1', null)),
+          _assistant([_text('Reply')], at('b1', 'v1')),
+          _user('More', at('v2', 'b1')),
+        ].join('\n')}\n',
+      );
+      final after = await recent(store);
+      expect(store.sessions.single.title, 'Other');
+      expect([for (final e in after) e.prompt.text], ['Other', 'More']);
+      expect(after.first.replies.single.text, 'Reply');
+    });
+
+    test('is read from its end however long its lines are', () async {
+      // Longer than what is read of the file at a time.
+      final long = 'x' * 700000;
+      write('s', [
+        _user('One', at('u1', null)),
+        _assistant([_text(long)], at('a1', 'u1')),
+        _user('Two', at('u2', 'a1')),
+        _assistant([_text('Second')], at('a2', 'u2')),
+        _user('Three', at('u3', 'a2')),
+      ]);
+      final store = await load();
+      final exchanges = await recent(store);
+      expect(
+        [for (final e in exchanges) e.prompt.text],
+        ['One', 'Two', 'Three'],
+      );
+      expect(exchanges.first.replies.single.text, long);
     });
   });
 

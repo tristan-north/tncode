@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'conversation.dart';
@@ -41,20 +42,21 @@ typedef _Stamp = ({int size, int modified});
 
 /// The sessions of every project, and their latest exchanges. It remembers
 /// what it has read, so that a [refresh] reads only the transcripts that
-/// have changed since the one before.
+/// have changed since the one before, and of one that has grown only what
+/// was added to it.
 class SessionStore {
   /// Reads the transcripts under [root], which is [claudeProjectsDir] unless
   /// another directory is given.
   SessionStore({String? root}) : _root = root ?? claudeProjectsDir();
 
   final String? _root;
-  final _scanned = <String, ({_Stamp stamp, SessionInfo? info})>{};
+  final _scanned =
+      <String, ({_Stamp stamp, _Scanned? scanned, SessionInfo? info})>{};
 
   /// The exchanges of the sessions that were last asked for, by path, the
   /// one asked for longest ago first, so that going back to a session that
   /// has not changed reads nothing.
-  final _parsed =
-      <String, ({SessionInfo info, int count, List<Exchange> exchanges})>{};
+  final _parsed = <String, _Parsed>{};
   static const _parsedCount = 6;
   bool _loaded = false;
 
@@ -79,17 +81,34 @@ class SessionStore {
     ];
     if (_loaded && changed.isEmpty && removed.isEmpty) return false;
 
-    final batches = _batches(changed, Platform.numberOfProcessors.clamp(1, 8));
-    final scanned = await Future.wait(batches.map(_runScan));
-    final infos = {
-      for (final info in scanned.expand((sessions) => sessions))
-        info.path: info,
+    // What is left to read of each: all of it, or what follows the part
+    // that was read before.
+    final unread = {
+      for (final MapEntry(key: path, value: size) in changed.entries)
+        path: max(0, size - (_scanned[path]?.scanned?.mark.offset ?? 0)),
+    };
+    final batches = _batches(unread, Platform.numberOfProcessors.clamp(1, 8));
+    final results = await Future.wait([
+      for (final batch in batches)
+        _runScan([
+          for (final path in batch)
+            (path: path, before: _scanned[path]?.scanned),
+        ]),
+    ]);
+    final scans = {
+      for (final result in results.expand((results) => results))
+        result.path: result,
     };
     removed.forEach(_scanned.remove);
     for (final path in changed.keys) {
-      _scanned[path] = (stamp: stamps[path]!, info: infos[path]);
+      final scan = scans[path];
+      _scanned[path] = (
+        stamp: stamps[path]!,
+        scanned: scan?.scanned,
+        info: scan?.info,
+      );
     }
-    sessions = [for (final (:info, stamp: _) in _scanned.values) ?info]
+    sessions = [for (final scanned in _scanned.values) ?scanned.info]
       ..sort((a, b) => b.lastActivity.compareTo(a.lastActivity));
     _loaded = true;
     return true;
@@ -99,22 +118,36 @@ class SessionStore {
   /// [sessions]. The oldest comes first.
   ///
   /// The exchanges of a session that has not changed since the last call are
-  /// the same objects as then.
+  /// the same objects as then. So are those of a session that has grown,
+  /// but for the ones that what was added is part of.
   Future<List<Exchange>> recentExchanges(SessionInfo session, int count) async {
-    // A session that has changed has another [SessionInfo].
-    var parsed = _parsed.remove(session.path);
-    if (parsed == null ||
-        !identical(parsed.info, session) ||
-        parsed.count != count) {
-      parsed = (
-        info: session,
-        count: count,
-        exchanges: await _runExchanges(session, count),
-      );
+    final before = _parsed.remove(session.path);
+    _Parsed? parsed;
+    if (before != null && before.count == count) {
+      // A session that has changed has another [SessionInfo].
+      parsed = identical(before.info, session)
+          ? before
+          : await _grown(before, session);
     }
+    parsed ??= _Parsed.read(session, count, await _runRead(session, count));
     _parsed[session.path] = parsed;
     if (_parsed.length > _parsedCount) _parsed.remove(_parsed.keys.first);
     return parsed.exchanges;
+  }
+
+  /// What [before] becomes with what its transcript has been added to since
+  /// it was read. Null when that cannot be told from what was added alone,
+  /// and the transcript has to be read again.
+  Future<_Parsed?> _grown(_Parsed before, SessionInfo session) async {
+    final mark = before.mark;
+    if (mark == null) return null;
+    final added = await _runAdded(session.path, mark, before.lastId, [
+      for (final exchange in before.all)
+        for (final entry in exchange.replies)
+          if (entry.kind == EntryKind.tool && entry.toolResult == null)
+            entry.id,
+    ]);
+    return added == null ? null : before.grown(session, added);
   }
 
   /// The prompts of [session] that it can be rewound to, the oldest first.
@@ -129,11 +162,18 @@ class SessionStore {
 Future<Map<String, _Stamp>> _runStamps(String root) =>
     Isolate.run(() => _sessionFileStamps(root));
 
-Future<List<SessionInfo>> _runScan(List<String> paths) =>
-    Isolate.run(() => _scanSessions(paths));
+Future<List<_ScanResult>> _runScan(List<_ScanJob> jobs) =>
+    Isolate.run(() => _scanSessions(jobs));
 
-Future<List<Exchange>> _runExchanges(SessionInfo session, int count) =>
-    Isolate.run(() => _exchanges(session, count));
+Future<_Read> _runRead(SessionInfo session, int count) =>
+    Isolate.run(() => _read(session, count));
+
+Future<_Added?> _runAdded(
+  String path,
+  _Mark mark,
+  String? lastId,
+  List<String> pending,
+) => Isolate.run(() => _added(path, mark, lastId, pending));
 
 Future<List<RewindPoint>> _runRewindPoints(String path) =>
     Isolate.run(() => _rewindPoints(path));
@@ -212,45 +252,320 @@ class Exchange {
 bool _isCommandText(String text) =>
     text.startsWith('/') || text.startsWith('! ');
 
-/// The [count] latest exchanges of [session], the oldest first.
+/// How far a transcript has been read: the place in the file, and the bytes
+/// just before it, at most [_markLength] of them. A transcript is nearly
+/// always changed by adding lines to its end, and then those bytes are
+/// still there, and only what follows them has to be read. Claude Code can
+/// also write a transcript afresh, and then they are most likely not.
+typedef _Mark = ({int offset, Uint8List before});
+
+const _markLength = 64;
+
+/// The mark at [offset] of the file that [bytes] are a part of, the part
+/// that starts at [base] and goes on past [offset].
+_Mark _markAt(Uint8List bytes, int base, int offset) => (
+  offset: offset,
+  before: Uint8List.fromList(
+    Uint8List.sublistView(
+      bytes,
+      max(0, offset - _markLength - base),
+      offset - base,
+    ),
+  ),
+);
+
+/// The file at [path] from the bytes before [mark] on, those bytes
+/// included. Null when they are not in the file any more, which is then
+/// not the file that was read with something added.
+Uint8List? _readFrom(String path, _Mark mark) {
+  final file = File(path).openSync();
+  try {
+    final start = mark.offset - mark.before.length;
+    final length = file.lengthSync();
+    if (length < mark.offset) return null;
+    file.setPositionSync(start);
+    final bytes = file.readSync(length - start);
+    if (bytes.length < mark.before.length) return null;
+    for (var i = 0; i < mark.before.length; i++) {
+      if (bytes[i] != mark.before[i]) return null;
+    }
+    return bytes;
+  } finally {
+    file.closeSync();
+  }
+}
+
+/// Where the whole lines of [bytes] end, looking from [from] on. A last
+/// line without a newline counts if it can be decoded: if not, it is still
+/// being written.
+int _wholeEnd(Uint8List bytes, int from) {
+  final start = max(from, bytes.lastIndexOf(0x0A) + 1);
+  if (start == bytes.length) return start;
+  final last = (start: start, end: bytes.length, kinds: 0);
+  return _decodeLine(bytes, last) == null ? start : bytes.length;
+}
+
+/// Whether a line is a message that the conversation shows.
+bool _isShown(Map<String, dynamic> json) {
+  final type = json['type'];
+  return (type == 'user' || type == 'assistant') && json['isMeta'] != true;
+}
+
+/// What reading the end of a transcript gave: the exchanges of the part
+/// that was read, the oldest first and bare commands among them, how far
+/// the file was read, and the id of the last line of the conversation's
+/// chain. Without a mark when the file could not be read.
+typedef _Read = ({List<Exchange> all, _Mark? mark, String? lastId});
+
+/// The latest exchanges of [session], enough of them to have [count] that
+/// are not bare commands.
 ///
 /// A transcript can be many megabytes, most of them pictures that tools
 /// gave back, so it is read from its end and only as far back as it takes.
-List<Exchange> _exchanges(SessionInfo session, int count) {
-  final Uint8List bytes;
+_Read _read(SessionInfo session, int count) {
+  const unreadable = (all: <Exchange>[], mark: null, lastId: null);
+  final RandomAccessFile file;
   try {
-    bytes = File(session.path).readAsBytesSync();
+    file = File(session.path).openSync();
   } on FileSystemException {
-    return []; // Unreadable file: leave it out.
+    return unreadable; // Leave it out.
   }
-  final reader = _TranscriptReader(bytes);
-  for (var wanted = count; ;) {
-    reader.read(wanted);
-    final conversation = ConversationBuilder();
-    for (final json in reader.messages.reversed) {
-      if (json['type'] == 'user') {
-        conversation.addUser(json);
-      } else {
-        conversation.addAssistant(json);
+  try {
+    final lines = _LinesFromEnd(file);
+    final end = lines.wholeEnd();
+    final mark = lines.markAt(end);
+    final reader = _TranscriptReader(lines, end);
+    for (var wanted = count; ;) {
+      reader.read(wanted);
+      final conversation = ConversationBuilder();
+      for (final json in reader.messages.reversed) {
+        if (json['type'] == 'user') {
+          conversation.addUser(json);
+        } else {
+          conversation.addAssistant(json);
+        }
       }
+      final exchanges = <Exchange>[];
+      for (final entry in conversation.entries) {
+        if (entry.kind == EntryKind.user) {
+          exchanges.add(Exchange(session, entry));
+        } else if (exchanges.isNotEmpty) {
+          exchanges.last.replies.add(entry);
+        }
+      }
+      final shown = exchanges.where((e) => !e.isBareCommand).length;
+      if (shown >= count || reader.atStart) {
+        return (all: exchanges, mark: mark, lastId: reader.lastId);
+      }
+      // Some of the prompts were bare commands: read further back for as
+      // many more.
+      wanted = reader.prompts + count - shown;
     }
-    final exchanges = <Exchange>[];
-    for (final entry in conversation.entries) {
+  } on FileSystemException {
+    return unreadable;
+  } finally {
+    file.closeSync();
+  }
+}
+
+/// What was added to a transcript after it was read: the entries of the
+/// new messages, in order, and for each call made before them whose result
+/// has come, an entry with the id of the call that has the result.
+typedef _Added = ({
+  _Mark mark,
+  String? lastId,
+  List<Entry> entries,
+  List<Entry> results,
+});
+
+/// What the transcript at [path] has been added to since it was read up to
+/// [mark], when the last line of its chain had the id [lastId] and the
+/// calls with the ids [pending] had no result.
+///
+/// Null when what was added does not simply go on from there: when the
+/// file is another, or when a line does not follow the line before it, as
+/// the prompt after a rewind does not. What was left behind can then only
+/// be told by reading back from the end.
+_Added? _added(String path, _Mark mark, String? lastId, List<String> pending) {
+  final Uint8List? bytes;
+  try {
+    bytes = _readFrom(path, mark);
+  } on FileSystemException {
+    return null;
+  }
+  if (bytes == null) return null;
+  final start = mark.before.length;
+  final end = _wholeEnd(bytes, start);
+  final builder = ConversationBuilder();
+  final awaited = [for (final call in pending) builder.awaitResult(call)];
+  final added = Uint8List.sublistView(bytes, start, end);
+  for (final line in _markedLines(added)) {
+    if (line.kinds & (_userLine | _assistantLine | _chainLine) == 0) continue;
+    final json = _decodeLine(added, line);
+    if (json == null || json['isSidechain'] == true) continue;
+    final shown = _isShown(json);
+    final id = json['uuid'];
+    if (id is! String) {
+      // Claude Code writes no message without an id. The entries of one
+      // are named by where they come in what is read, which is not the
+      // same here as when reading from the end.
+      if (shown) return null;
+      continue;
+    }
+    if (json['parentUuid'] != lastId) return null;
+    lastId = id;
+    if (!shown) continue;
+    if (json['type'] == 'user') {
+      builder.addUser(json);
+    } else {
+      builder.addAssistant(json);
+    }
+  }
+  return (
+    mark: _markAt(bytes, mark.offset - start, mark.offset - start + end),
+    lastId: lastId,
+    entries: builder.entries,
+    results: [
+      for (final entry in awaited)
+        if (entry.toolResult != null) entry,
+    ],
+  );
+}
+
+/// The latest exchanges of a session as they were last read, kept to be
+/// added to when the transcript grows.
+class _Parsed {
+  _Parsed._(this.info, this.count, this.all, this.mark, this.lastId) {
+    // No more are kept than it takes to show [count].
+    var shown = all.where((e) => !e.isBareCommand).length;
+    while (shown > count) {
+      if (!all.removeAt(0).isBareCommand) shown--;
+    }
+    exchanges = [
+      for (final exchange in all)
+        if (!exchange.isBareCommand) exchange,
+    ];
+  }
+
+  _Parsed.read(SessionInfo info, int count, _Read read)
+    : this._(info, count, read.all, read.mark, read.lastId);
+
+  final SessionInfo info;
+  final int count;
+
+  /// The exchanges that were read, the oldest first. Bare commands are
+  /// among them, because one stops being bare when Claude answers it.
+  final List<Exchange> all;
+
+  /// The [count] latest of [all] that are not bare commands.
+  late final List<Exchange> exchanges;
+
+  final _Mark? mark;
+  final String? lastId;
+
+  /// These exchanges with what was [added] to the transcript, which is now
+  /// that of [session]. Null when the transcript has to be read again.
+  _Parsed? grown(SessionInfo session, _Added added) {
+    // The exchanges that nothing was added to stay the same objects, unless
+    // the title has changed, which each shows above its prompt.
+    final all = session.title == info.title
+        ? List.of(this.all)
+        : [
+            for (final e in this.all)
+              Exchange(session, e.prompt, replies: e.replies),
+          ];
+
+    // A call whose result has come is replaced, and the exchange with it:
+    // the page tells what has changed by what is another object.
+    if (added.results.isNotEmpty) {
+      final results = {for (final entry in added.results) entry.id: entry};
+      final last = all.last;
+      final replies = <Entry>[];
+      for (final entry in last.replies) {
+        final result = results.remove(entry.id);
+        replies.add(result == null ? entry : entry.withResultOf(result));
+      }
+      // A result for a call of an exchange before the last is rare.
+      if (results.isNotEmpty) return null;
+      all.last = Exchange(session, last.prompt, replies: replies);
+    }
+
+    // The exchange that entries are being added to, made for them.
+    Exchange? open;
+    for (final entry in added.entries) {
       if (entry.kind == EntryKind.user) {
-        exchanges.add(Exchange(session, entry));
-      } else if (exchanges.isNotEmpty) {
-        exchanges.last.replies.add(entry);
+        all.add(open = Exchange(session, entry));
+      } else if (open != null) {
+        open.replies.add(entry);
+      } else if (all.isNotEmpty) {
+        final last = all.last;
+        open = Exchange(
+          session,
+          last.prompt,
+          replies: [...last.replies, entry],
+        );
+        all.last = open;
       }
     }
-    exchanges.removeWhere((e) => e.isBareCommand);
-    if (exchanges.length >= count || reader.atStart) {
-      return exchanges.sublist(
-        exchanges.length > count ? exchanges.length - count : 0,
-      );
+    return _Parsed._(session, count, all, added.mark, added.lastId);
+  }
+}
+
+/// Gives the lines of a file from its end, reading only as much of it as
+/// the lines asked for take.
+class _LinesFromEnd {
+  _LinesFromEnd(this._file) : length = _file.lengthSync() {
+    _base = length;
+  }
+
+  final RandomAccessFile _file;
+
+  /// The size of the file when it was opened. What is written after is not
+  /// read.
+  final int length;
+
+  /// The part of the file that is held, which starts at [_base] in it.
+  Uint8List _bytes = Uint8List(0);
+  late int _base;
+
+  static const _chunk = 256 * 1024;
+
+  /// The line that ends at [end], without its newline. It starts after the
+  /// newline before it, or at the start of the file.
+  Uint8List lineBefore(int end) {
+    for (;;) {
+      final at = end - _base;
+      final newline = at > 0 ? _bytes.lastIndexOf(0x0A, at - 1) : -1;
+      if (newline >= 0 || _base == 0) {
+        return Uint8List.sublistView(_bytes, newline + 1, at);
+      }
+      // Read further back, twice as much each time for a line that is long,
+      // and let go of what comes after [end].
+      final more = min(_base, max(_chunk, at));
+      final bytes = Uint8List(more + at);
+      _file.setPositionSync(_base - more);
+      _file.readIntoSync(bytes, 0, more);
+      bytes.setRange(more, more + at, _bytes);
+      _bytes = bytes;
+      _base -= more;
     }
-    // Some of the prompts were bare commands: read further back for as
-    // many more.
-    wanted = reader.prompts + count - exchanges.length;
+  }
+
+  /// Where the whole lines of the file end: before a last line that has no
+  /// newline and cannot be decoded, which is still being written.
+  int wholeEnd() {
+    if (length == 0) return 0;
+    final last = lineBefore(length);
+    if (last.isEmpty) return length;
+    final line = (start: 0, end: last.length, kinds: 0);
+    return _decodeLine(last, line) == null ? length - last.length : length;
+  }
+
+  /// The mark at [offset].
+  _Mark markAt(int offset) {
+    final count = min(offset, _markLength);
+    _file.setPositionSync(offset - count);
+    return (offset: offset, before: _file.readSync(count));
   }
 }
 
@@ -265,12 +580,17 @@ List<Exchange> _exchanges(SessionInfo session, int count) {
 /// between them, as the results of tool calls made at once do, and then
 /// nothing is left out.
 class _TranscriptReader {
-  _TranscriptReader(this._bytes) : _end = _bytes.length;
+  /// Reads the lines before [_end].
+  _TranscriptReader(this._lines, this._end);
 
-  final Uint8List _bytes;
+  final _LinesFromEnd _lines;
 
   /// Where the part of the file that is not read yet ends.
   int _end;
+
+  /// The id of the last line of the conversation's chain. Null when no line
+  /// read so far is of it.
+  String? lastId;
 
   /// The messages read so far that are of the conversation, the latest
   /// first.
@@ -296,11 +616,11 @@ class _TranscriptReader {
   /// has been read.
   void read(int wanted) {
     while (_end > 0 && (prompts < wanted || _passed != null)) {
-      final start = _bytes.lastIndexOf(0x0A, _end - 1) + 1;
-      final line = _markedLine(_bytes, start, _end);
-      _end = start - 1;
+      final bytes = _lines.lineBefore(_end);
+      _end -= bytes.length + 1;
+      final line = _markedLine(bytes, 0, bytes.length);
       if (line.kinds & (_userLine | _assistantLine | _chainLine) == 0) continue;
-      final json = _decodeLine(_bytes, line);
+      final json = _decodeLine(bytes, line);
       if (json != null && json['isSidechain'] != true) _add(json);
     }
     // The line that was followed is not in the file, so nothing shows that
@@ -309,11 +629,10 @@ class _TranscriptReader {
   }
 
   void _add(Map<String, dynamic> json) {
-    final type = json['type'];
-    final shown =
-        (type == 'user' || type == 'assistant') && json['isMeta'] != true;
+    final shown = _isShown(json);
     final id = json['uuid'];
     final passed = _passed;
+    if (id is String) lastId ??= id;
     if (id is! String) {
       // Not a line of the conversation's chain. Claude Code writes none
       // such that is a message.
@@ -387,14 +706,19 @@ class RewindPoint {
 /// The prompts of the transcript at [path], the oldest first, without those
 /// that a rewind has left behind.
 List<RewindPoint> _rewindPoints(String path) {
-  final Uint8List bytes;
+  final _TranscriptReader reader;
   try {
-    bytes = File(path).readAsBytesSync();
+    final file = File(path).openSync();
+    try {
+      final lines = _LinesFromEnd(file);
+      // 1 << 62 prompts are more than a file has.
+      reader = _TranscriptReader(lines, lines.wholeEnd())..read(1 << 62);
+    } finally {
+      file.closeSync();
+    }
   } on FileSystemException {
     return [];
   }
-  // 1 << 62 prompts are more than a file has.
-  final reader = _TranscriptReader(bytes)..read(1 << 62);
   final points = <RewindPoint>[];
   // Whether Claude said anything to the last of the points.
   var answered = true;
@@ -488,17 +812,28 @@ List<List<String>> _batches(Map<String, int> sizes, int count) {
   ];
 }
 
-List<SessionInfo> _scanSessions(List<String> paths) {
-  final sessions = <SessionInfo>[];
-  for (final path in paths) {
+/// What the session list needs of a transcript, as far as [mark], to be
+/// added to when the transcript grows.
+typedef _Scanned = ({_Scan scan, _Mark mark});
+
+/// A transcript to scan, with what was found in it before if it was scanned
+/// before.
+typedef _ScanJob = ({String path, _Scanned? before});
+
+/// What a scan found. The session is null for a transcript in which nothing
+/// was said.
+typedef _ScanResult = ({String path, _Scanned scanned, SessionInfo? info});
+
+List<_ScanResult> _scanSessions(List<_ScanJob> jobs) {
+  final results = <_ScanResult>[];
+  for (final job in jobs) {
     try {
-      final info = _scanSession(File(path));
-      if (info != null) sessions.add(info);
+      results.add(_scanSession(job));
     } on FileSystemException {
       // Unreadable file: leave it out.
     }
   }
-  return sessions;
+  return results;
 }
 
 // The session list needs little from each transcript, which is mostly tool
@@ -595,76 +930,131 @@ bool _isOwnMessage(Map<String, dynamic> json) => switch (json['type']) {
   _ => false,
 };
 
-/// Pulls the title and working directory out of a session file.
-SessionInfo? _scanSession(File file) {
-  final bytes = file.readAsBytesSync();
-  final lines = _markedLines(bytes);
+/// Scans the transcript of [job]: only what was added to it, if it is the
+/// file that was scanned before with more at its end.
+_ScanResult _scanSession(_ScanJob job) {
+  final file = File(job.path);
+  final before = job.before;
+  var bytes = before == null ? null : _readFrom(job.path, before.mark);
+  final _Scan scan;
+  // Where [bytes] start in the file, and where in them the part that is
+  // not scanned yet does.
+  final int base, start;
+  if (before == null || bytes == null) {
+    bytes = file.readAsBytesSync();
+    scan = _Scan();
+    base = start = 0;
+  } else {
+    scan = before.scan;
+    start = before.mark.before.length;
+    base = before.mark.offset - start;
+  }
 
-  String? cwd, aiTitle, customTitle, firstPrompt, firstCommand;
-  var hasConversation = false;
-  for (final line in lines) {
-    // The title can be set anywhere and its last setting counts. The rest is
-    // settled early in the file: the directory by the first line that names
-    // one, the prompt by the first one typed.
-    final wanted =
-        _titleLine |
-        (cwd == null ? _cwdLine : 0) |
-        (firstPrompt == null ? _userLine : 0);
-    if (line.kinds & wanted == 0) continue;
-    final json = _decodeLine(bytes, line);
-    if (json == null) continue;
-    if (cwd == null && json['cwd'] is String) cwd = json['cwd'] as String;
+  // A last line without a newline may be whole, or may be about to be
+  // written further. So it counts for the session now, and is scanned
+  // again next time.
+  final end = max(start, bytes.lastIndexOf(0x0A) + 1);
+  scan.add(Uint8List.sublistView(bytes, start, end));
+  final scanned = (scan: scan, mark: _markAt(bytes, base, base + end));
+  final withLast = end == bytes.length
+      ? scan
+      : (scan.copy()..add(Uint8List.sublistView(bytes, end)));
+  return (path: job.path, scanned: scanned, info: withLast.info(file));
+}
 
-    switch (json['type']) {
-      case 'ai-title':
-        if (json['aiTitle'] is String) aiTitle = json['aiTitle'] as String;
-      case 'custom-title':
-        if (json['customTitle'] is String) {
-          customTitle = json['customTitle'] as String;
-        }
-      case 'user':
-        if (!_isOwnMessage(json)) continue;
-        hasConversation = true;
-        if (firstPrompt != null) continue;
-        final message = ConversationBuilder()..addUser(json);
-        final text = message.entries
-            .where((e) => e.kind == EntryKind.user && e.text.isNotEmpty)
-            .map((e) => e.text)
-            .firstOrNull;
-        // A typed prompt names the session better than a slash command such
-        // as /clear, so keep looking past commands.
-        if (text != null && text.startsWith('/')) {
-          firstCommand ??= text;
-        } else {
-          firstPrompt = text;
-        }
+/// The title, the working directory and the time of the last message of a
+/// session, as found in the lines of its transcript given so far.
+class _Scan {
+  String? _cwd, _aiTitle, _customTitle, _firstPrompt, _firstCommand;
+  bool _hasConversation = false;
+  DateTime? _lastActivity;
+
+  _Scan copy() => _Scan()
+    .._cwd = _cwd
+    .._aiTitle = _aiTitle
+    .._customTitle = _customTitle
+    .._firstPrompt = _firstPrompt
+    .._firstCommand = _firstCommand
+    .._hasConversation = _hasConversation
+    .._lastActivity = _lastActivity;
+
+  /// Takes in the lines of [bytes], which follow those given before.
+  void add(Uint8List bytes) {
+    final lines = _markedLines(bytes);
+    for (final line in lines) {
+      // The title can be set anywhere and its last setting counts. The rest
+      // is settled early in the file: the directory by the first line that
+      // names one, the prompt by the first one typed.
+      final wanted =
+          _titleLine |
+          (_cwd == null ? _cwdLine : 0) |
+          (_firstPrompt == null ? _userLine : 0);
+      if (line.kinds & wanted == 0) continue;
+      final json = _decodeLine(bytes, line);
+      if (json == null) continue;
+      if (_cwd == null && json['cwd'] is String) _cwd = json['cwd'] as String;
+
+      switch (json['type']) {
+        case 'ai-title':
+          if (json['aiTitle'] is String) _aiTitle = json['aiTitle'] as String;
+        case 'custom-title':
+          if (json['customTitle'] is String) {
+            _customTitle = json['customTitle'] as String;
+          }
+        case 'user':
+          if (!_isOwnMessage(json)) continue;
+          _hasConversation = true;
+          if (_firstPrompt != null) continue;
+          final message = ConversationBuilder()..addUser(json);
+          final text = message.entries
+              .where((e) => e.kind == EntryKind.user && e.text.isNotEmpty)
+              .map((e) => e.text)
+              .firstOrNull;
+          // A typed prompt names the session better than a slash command
+          // such as /clear, so keep looking past commands.
+          if (text != null && text.startsWith('/')) {
+            _firstCommand ??= text;
+          } else {
+            _firstPrompt = text;
+          }
+      }
+    }
+
+    // The last message is found from the end.
+    for (final line in lines.reversed) {
+      if (line.kinds & (_userLine | _assistantLine) == 0) continue;
+      final json = _decodeLine(bytes, line);
+      if (json == null || !_isOwnMessage(json)) continue;
+      final time = messageTime(json);
+      if (time == null) continue;
+      _lastActivity = time;
+      break;
     }
   }
-  if (!hasConversation) return null;
 
-  // The last message is found from the end of the file.
-  DateTime? lastActivity;
-  for (final line in lines.reversed) {
-    if (line.kinds & (_userLine | _assistantLine) == 0) continue;
-    final json = _decodeLine(bytes, line);
-    if (json == null || !_isOwnMessage(json)) continue;
-    lastActivity = messageTime(json);
-    if (lastActivity != null) break;
+  /// The session whose transcript is [file]. Null when nothing was said in
+  /// it.
+  SessionInfo? info(File file) {
+    if (!_hasConversation) return null;
+    final name = file.uri.pathSegments.last;
+    var title =
+        _customTitle ??
+        _aiTitle ??
+        _firstPrompt ??
+        _firstCommand ??
+        '(no prompt)';
+    title = oneLine(title).trim();
+    if (title.length > 120) title = '${title.substring(0, 120)}…';
+    return SessionInfo(
+      id: name.substring(0, name.length - '.jsonl'.length),
+      path: file.path,
+      title: title,
+      projectDir:
+          _cwd ?? file.parent.uri.pathSegments.lastWhere((s) => s.isNotEmpty),
+      // Not the file's modification time: Claude Code rewrites old
+      // transcripts (on resume or upgrade, say) without anything having
+      // been said.
+      lastActivity: _lastActivity ?? file.lastModifiedSync(),
+    );
   }
-
-  final name = file.uri.pathSegments.last;
-  var title =
-      customTitle ?? aiTitle ?? firstPrompt ?? firstCommand ?? '(no prompt)';
-  title = oneLine(title).trim();
-  if (title.length > 120) title = '${title.substring(0, 120)}…';
-  return SessionInfo(
-    id: name.substring(0, name.length - '.jsonl'.length),
-    path: file.path,
-    title: title,
-    projectDir:
-        cwd ?? file.parent.uri.pathSegments.lastWhere((s) => s.isNotEmpty),
-    // Not the file's modification time: Claude Code rewrites old transcripts
-    // (on resume or upgrade, say) without anything having been said.
-    lastActivity: lastActivity ?? file.lastModifiedSync(),
-  );
 }
