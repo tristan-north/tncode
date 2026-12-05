@@ -1,5 +1,6 @@
 #include "my_application.h"
 
+#include <EGL/egl.h>
 #include <flutter_linux/flutter_linux.h>
 
 #include <cstring>
@@ -51,6 +52,55 @@ static void clipboard_method_call_cb(FlMethodChannel* channel,
   }
 }
 
+// Finds the widget that Flutter draws the view with under Wayland. It is a
+// child of the view that only the view knows of, hence gtk_container_forall.
+static void find_renderer(GtkWidget* widget, gpointer found) {
+  if (g_strcmp0(G_OBJECT_TYPE_NAME(widget), "FlViewRendererSubsurface") == 0) {
+    *static_cast<GtkWidget**>(found) = widget;
+  } else if (GTK_IS_CONTAINER(widget)) {
+    gtk_container_forall(GTK_CONTAINER(widget), find_renderer, found);
+  }
+}
+
+// Called when the scale of the view changes, as it does when the window comes
+// to a monitor of another scale.
+//
+// Flutter 3.50 draws into a Wayland subsurface whose buffer scale is set
+// once, when the subsurface is made. GTK makes a window at the scale of a
+// monitor it knows of, which need not be the one the window opens on, so on
+// a monitor of a lower scale the page was drawn small in the top left corner
+// (https://github.com/flutter/flutter/issues/196476). Realizing the renderer
+// again has it make a new subsurface at the scale of now.
+//
+// The view starts the engine when the renderer is realized, so that is held
+// back meanwhile. It also gives up the engine's OpenGL context there, which
+// realizing can leave current on this thread, and that has to be done here
+// in its place: the raster thread cannot take a context that is current on
+// another thread, and the window would stay black.
+//
+// Under X11 there is no such renderer and this does nothing. Remove it once
+// a release of Flutter has https://github.com/flutter/flutter/pull/197763.
+static void view_scale_changed_cb(GObject* view, GParamSpec*, gpointer) {
+  GtkWidget* renderer = nullptr;
+  find_renderer(GTK_WIDGET(view), &renderer);
+  if (renderer == nullptr || !gtk_widget_get_realized(renderer)) return;
+  const GSignalMatchType match =
+      static_cast<GSignalMatchType>(G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA);
+  const guint realize = g_signal_lookup("realize", GTK_TYPE_WIDGET);
+  const gboolean mapped = gtk_widget_get_mapped(renderer);
+  g_signal_handlers_block_matched(renderer, match, realize, 0, nullptr,
+                                  nullptr, view);
+  gtk_widget_unrealize(renderer);
+  gtk_widget_realize(renderer);
+  g_signal_handlers_unblock_matched(renderer, match, realize, 0, nullptr,
+                                    nullptr, view);
+  const EGLDisplay display = eglGetCurrentDisplay();
+  if (display != EGL_NO_DISPLAY) {
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  }
+  if (mapped) gtk_widget_map(renderer);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -87,6 +137,8 @@ static void my_application_activate(GApplication* application) {
   // Requires the view to be realized so we can start rendering.
   g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
                            self);
+  g_signal_connect(view, "notify::scale-factor",
+                   G_CALLBACK(view_scale_changed_cb), nullptr);
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));

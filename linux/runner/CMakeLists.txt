@@ -22,5 +22,8 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 # Add dependency libraries. Add any application-specific dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
+# EGL is for my_application.cc to give up the engine's OpenGL context.
+pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
+target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::EGL)
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
