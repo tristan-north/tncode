@@ -139,6 +139,7 @@ class ConversationBuilder {
 
   /// Adds a message of Claude's: its text, thinking and tool calls.
   void addAssistant(Map<String, dynamic> json) {
+    if (isNoteToClaude(json)) return;
     final message = json['message'];
     if (message is! Map) return;
     final content = message['content'];
@@ -191,76 +192,133 @@ class ConversationBuilder {
   /// Adds a message of the user's side: what was typed, the output of
   /// commands, and the results of tool calls, which go to their calls.
   void addUser(Map<String, dynamic> json) {
+    if (isNoteToClaude(json)) return;
     final message = json['message'];
     final content = message is Map ? message['content'] : null;
-    final time = messageTime(json);
-    final compacted = json['isCompactSummary'] == true;
-
-    // Each text with the position of its block.
-    final texts = <(int, String)>[];
-    final images = <EntryImage>[];
-    if (content is String) {
-      texts.add((0, content));
-    } else if (content is List) {
-      for (final (i, block) in content.indexed) {
-        if (block is! Map) continue;
-        switch (block['type']) {
-          case 'text':
-            final text = block['text'];
-            if (text is String) texts.add((i, text));
-          case 'image':
-            final image = _decodeImage(block);
-            if (image != null) images.add(image);
-          case 'tool_result':
-            final tool = _tools[block['tool_use_id']];
-            if (tool != null) {
-              tool.toolResult = _toolResultText(block['content']);
-              tool.toolError = block['is_error'] == true;
-              tool.toolDenied = _denied(json, block['tool_use_id']);
-            }
-        }
+    if (content is List) {
+      for (final block in content) {
+        if (block is! Map || block['type'] != 'tool_result') continue;
+        final tool = _tools[block['tool_use_id']];
+        if (tool == null) continue;
+        tool.toolResult = _toolResultText(block['content']);
+        tool.toolError = block['is_error'] == true;
+        tool.toolDenied = _denied(json, block['tool_use_id']);
       }
     }
 
-    // What a subagent is told is the prompt of the call that started it,
-    // which the call shows already.
-    if (json['parent_tool_use_id'] is String) return;
-
-    if (compacted) {
+    final time = messageTime(json);
+    final (:parts, images: blocks) = _userParts(json);
+    List<EntryImage>? images;
+    for (final part in parts) {
+      // A typed prompt has the images that came with it.
+      final own = part.withImages
+          ? images ??= [for (final block in blocks) ?_decodeImage(block)]
+          : const <EntryImage>[];
+      // Nothing is left of a prompt of images when none can be read.
+      if (part.kind == EntryKind.user && part.text.isEmpty && own.isEmpty) {
+        continue;
+      }
       entries.add(
         Entry(
-          EntryKind.note,
-          [for (final (_, text) in texts) text].join('\n\n').trim(),
-          id: _id(json, 0),
+          part.kind,
+          part.text,
+          id: _id(json, part.block),
           time: time,
+          images: own,
         ),
-      );
-      return;
-    }
-
-    var addedImages = false;
-    for (final (i, raw) in texts) {
-      final shown = _classifyUserText(raw);
-      if (shown == null) continue;
-      final (kind, text) = shown;
-      entries.add(
-        Entry(
-          kind,
-          text,
-          id: _id(json, i),
-          time: time,
-          // A typed prompt has the images that came with it.
-          images: kind == EntryKind.user && !addedImages ? images : const [],
-        ),
-      );
-      addedImages = true;
-    }
-    if (!addedImages && images.isNotEmpty) {
-      entries.add(
-        Entry(EntryKind.user, '', id: _id(json, 0), time: time, images: images),
       );
     }
   }
+}
+
+/// Whether the message [json] is a note that Claude Code wrote to Claude,
+/// such as the size of a picture that a tool gave back. Nobody said it, and
+/// it is not shown. A transcript marks it `isMeta` and the Agent SDK
+/// `isSynthetic`.
+bool isNoteToClaude(Map<String, dynamic> json) =>
+    json['isMeta'] == true || json['isSynthetic'] == true;
+
+/// The prompt that the message [json] of the user's side holds, which
+/// starts an exchange: its text, and how many images came with it. Null for
+/// a message that holds none, such as the results of tool calls.
+///
+/// The images are counted and not decoded, so this costs little for a
+/// message that is mostly pictures.
+({String text, int images})? promptOf(Map<String, dynamic> json) {
+  final (:parts, :images) = _userParts(json);
+  for (final part in parts) {
+    if (part.kind != EntryKind.user) continue;
+    return (text: part.text, images: part.withImages ? images.length : 0);
+  }
+  return null;
+}
+
+/// A part of a message of the user's side that is shown as an entry: the
+/// position of its block, and whether the images of the message go with it.
+typedef _UserPart = ({int block, EntryKind kind, String text, bool withImages});
+
+/// What the message [json] of the user's side shows, and the blocks of its
+/// images that have a file in them. Both [ConversationBuilder.addUser] and
+/// [promptOf] go by this, so they agree on what a prompt is.
+({List<_UserPart> parts, List<Map> images}) _userParts(
+  Map<String, dynamic> json,
+) {
+  const nothing = (parts: <_UserPart>[], images: <Map>[]);
+  // What a subagent is told is the prompt of the call that started it,
+  // which the call shows already.
+  if (isNoteToClaude(json) || json['parent_tool_use_id'] is String) {
+    return nothing;
+  }
+  final message = json['message'];
+  final content = message is Map ? message['content'] : null;
+
+  // Each text with the position of its block.
+  final texts = <(int, String)>[];
+  final images = <Map>[];
+  if (content is String) {
+    texts.add((0, content));
+  } else if (content is List) {
+    for (final (i, block) in content.indexed) {
+      if (block is! Map) continue;
+      switch (block['type']) {
+        case 'text':
+          final text = block['text'];
+          if (text is String) texts.add((i, text));
+        case 'image':
+          final source = block['source'];
+          if (source is Map &&
+              source['type'] == 'base64' &&
+              source['data'] is String) {
+            images.add(block);
+          }
+      }
+    }
+  }
+
+  if (json['isCompactSummary'] == true) {
+    final text = [for (final (_, text) in texts) text].join('\n\n').trim();
+    return (
+      parts: [(block: 0, kind: EntryKind.note, text: text, withImages: false)],
+      images: const [],
+    );
+  }
+
+  final parts = <_UserPart>[];
+  for (final (i, raw) in texts) {
+    final shown = _classifyUserText(raw);
+    if (shown == null) continue;
+    final (kind, text) = shown;
+    parts.add((
+      block: i,
+      kind: kind,
+      text: text,
+      withImages: kind == EntryKind.user && parts.isEmpty,
+    ));
+  }
+  if (parts.isEmpty && images.isNotEmpty) {
+    parts.add((block: 0, kind: EntryKind.user, text: '', withImages: true));
+  }
+  return (parts: parts, images: images);
 }
 
 String? _tag(String text, String tag) {
@@ -327,14 +385,12 @@ bool _denied(Map<String, dynamic> json, Object? call) {
   return (EntryKind.user, text);
 }
 
+/// The image of a block that [_userParts] gave. Null when its file cannot
+/// be read.
 EntryImage? _decodeImage(Map block) {
-  final source = block['source'];
-  if (source is! Map || source['type'] != 'base64') return null;
-  final data = source['data'];
-  if (data is! String) return null;
   final Uint8List bytes;
   try {
-    bytes = base64Decode(data);
+    bytes = base64Decode((block['source'] as Map)['data'] as String);
   } on FormatException {
     return null;
   }

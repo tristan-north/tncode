@@ -308,7 +308,7 @@ int _wholeEnd(Uint8List bytes, int from) {
 /// Whether a line is a message that the conversation shows.
 bool _isShown(Map<String, dynamic> json) {
   final type = json['type'];
-  return (type == 'user' || type == 'assistant') && json['isMeta'] != true;
+  return (type == 'user' || type == 'assistant') && !isNoteToClaude(json);
 }
 
 /// What reading the end of a transcript gave: the exchanges of the part
@@ -737,10 +737,7 @@ List<RewindPoint> _rewindPoints(String path) {
     }
     final id = json['uuid'];
     final parent = json['parentUuid'];
-    final message = ConversationBuilder()..addUser(json);
-    final prompt = message.entries
-        .where((e) => e.kind == EntryKind.user)
-        .firstOrNull;
+    final prompt = promptOf(json);
     if (prompt == null || id is! String) continue;
     dropBareCommand();
     answered = false;
@@ -749,8 +746,8 @@ List<RewindPoint> _rewindPoints(String path) {
         id: id,
         parent: parent is String ? parent : null,
         text: prompt.text,
-        time: prompt.time,
-        images: prompt.images.length,
+        time: messageTime(json),
+        images: prompt.images,
       ),
     );
   }
@@ -759,11 +756,8 @@ List<RewindPoint> _rewindPoints(String path) {
 }
 
 /// Whether the message [json] starts an exchange.
-bool _isPrompt(Map<String, dynamic> json) {
-  if (json['type'] != 'user') return false;
-  final message = ConversationBuilder()..addUser(json);
-  return message.entries.any((e) => e.kind == EntryKind.user);
-}
+bool _isPrompt(Map<String, dynamic> json) =>
+    json['type'] == 'user' && promptOf(json) != null;
 
 // ---------------------------------------------------------------------------
 // Session list
@@ -924,11 +918,8 @@ Map<String, dynamic>? _decodeLine(Uint8List bytes, _MarkedLine line) {
 
 /// Whether a line is a message of the conversation itself, and so counts
 /// towards when the session was last active.
-bool _isOwnMessage(Map<String, dynamic> json) => switch (json['type']) {
-  'assistant' => json['isSidechain'] != true,
-  'user' => json['isMeta'] != true && json['isSidechain'] != true,
-  _ => false,
-};
+bool _isOwnMessage(Map<String, dynamic> json) =>
+    _isShown(json) && json['isSidechain'] != true;
 
 /// Scans the transcript of [job]: only what was added to it, if it is the
 /// file that was scanned before with more at its end.
@@ -1005,11 +996,10 @@ class _Scan {
           if (!_isOwnMessage(json)) continue;
           _hasConversation = true;
           if (_firstPrompt != null) continue;
-          final message = ConversationBuilder()..addUser(json);
-          final text = message.entries
-              .where((e) => e.kind == EntryKind.user && e.text.isNotEmpty)
-              .map((e) => e.text)
-              .firstOrNull;
+          final prompt = promptOf(json);
+          final text = prompt == null || prompt.text.isEmpty
+              ? null
+              : prompt.text;
           // A typed prompt names the session better than a slash command
           // such as /clear, so keep looking past commands.
           if (text != null && text.startsWith('/')) {
