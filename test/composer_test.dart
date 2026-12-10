@@ -192,9 +192,61 @@ void main() {
     // The other session is still at work.
     await ask(session('abc'));
     expect(find.byType(QuestionPanel), findsOneWidget);
-    // The times under the box count up until the turn is over.
-    sidecar.about('done');
+    // The wait under the box is counted until the turn is over.
+    sidecar.message({'type': 'result', 'subtype': 'success'});
     await tester.pump(const Duration(milliseconds: 200));
+  });
+
+  testWidgets('the button beside the box stops Claude while it is at work, and '
+      'Escape does not', (tester) async {
+    await open(tester);
+    final session = SessionInfo(
+      id: 'abc',
+      path: '/sessions/abc.jsonl',
+      title: 'A session',
+      projectDir: dir,
+      lastActivity: DateTime(2026),
+    );
+    expect(find.text('Interrupt'), findsNothing);
+    await agent.send(session, 'Hello');
+    await tester.pump();
+    List<Map<String, Object?>> stops() => sidecar.sentOf('interrupt');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(stops(), isEmpty);
+
+    await tester.tap(find.text('Interrupt'));
+    expect(stops(), [
+      {'type': 'interrupt', 'session': 'abc'},
+    ]);
+
+    // What Claude has left running is said over the box, and is stopped
+    // with it, or by itself when Claude has finished.
+    sidecar.message({
+      'type': 'system',
+      'subtype': 'background_tasks_changed',
+      'tasks': [
+        {'task_id': 'b1', 'task_type': 'local_bash', 'description': 'Build'},
+      ],
+    });
+    await tester.pump();
+    expect(find.textContaining('Build'), findsOneWidget);
+    sidecar.message({'type': 'result', 'subtype': 'error_during_execution'});
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Interrupt'));
+    expect(sidecar.sentOf('stopTask'), [
+      {'type': 'stopTask', 'session': 'abc', 'task': 'b1'},
+    ]);
+
+    sidecar.message({
+      'type': 'system',
+      'subtype': 'background_tasks_changed',
+      'tasks': <Object>[],
+    });
+    await tester.pump();
+    expect(find.textContaining('Build'), findsNothing);
+    expect(find.text('Interrupt'), findsNothing);
   });
 
   group('pasting', () {

@@ -26,11 +26,22 @@ class FakeSidecar implements Sidecar {
   /// The id of the prompt that was sent last.
   Object? get prompt => sent.lastWhere((m) => m['type'] == 'send')['prompt'];
 
-  /// Says something of the given type about the prompt that was sent last.
-  void about(String type, [Map<String, Object?> more = const {}]) =>
-      say({'type': type, 'prompt': prompt, ...more});
+  /// Says something of the given type about the session that a prompt was
+  /// sent to last.
+  void about(String type, [Map<String, Object?> more = const {}]) => say({
+    'type': type,
+    'session': sent.lastWhere((m) => m['type'] == 'send')['session'],
+    ...more,
+  });
 
-  /// Says a message of the SDK for the prompt that was sent last.
+  /// What was sent of the given type.
+  List<Map<String, Object?>> sentOf(String type) => [
+    for (final message in sent)
+      if (message['type'] == type) message,
+  ];
+
+  /// Says a message of the SDK for the session that a prompt was sent to
+  /// last.
   void message(Map<String, dynamic> message) =>
       about('message', {'message': message});
 }
@@ -102,7 +113,6 @@ void main() {
     sidecars.single.message(_result);
     expect(agent.busyIn(_session.path), isFalse);
     expect(agent.turnFor(_session.path), isNotNull);
-    sidecars.single.about('done');
     expect(replies(), ['Hi']);
   });
 
@@ -129,10 +139,9 @@ void main() {
     );
     final sidecar = (await agent.start().then((_) => sidecars.single));
     await agent.send(_session, 'One');
-    final one = sidecar.prompt;
     await agent.send(other, 'Two');
-    final two = sidecar.prompt;
-    expect(sidecar.sent.map((m) => m['session']), ['abc', 'def']);
+    const one = 'abc', two = 'def';
+    expect(sidecar.sent.map((m) => m['session']), [one, two]);
 
     Map<String, Object?> ask(int request, String question) => {
       'request': request,
@@ -143,8 +152,8 @@ void main() {
         ],
       },
     };
-    void say(Object? prompt, String type, Map<String, Object?> more) =>
-        sidecar.say({'type': type, 'prompt': prompt, ...more});
+    void say(String session, String type, Map<String, Object?> more) =>
+        sidecar.say({'type': type, 'session': session, ...more});
 
     say(one, 'message', {'message': _assistant('For one')});
     say(two, 'message', {'message': _assistant('For two')});
@@ -223,7 +232,6 @@ void main() {
     () async {
       await agent.send(_session, 'Hello');
       final sidecar = sidecars.single;
-      final first = sidecar.prompt;
       sidecar.message(_result);
       sidecar.message({'type': 'prompt_suggestion', 'suggestion': ' Go on '});
 
@@ -233,11 +241,7 @@ void main() {
       await agent.send(_session, 'Go on');
       expect(agent.suggestionFor(_session.path), isNull);
       // One that comes late, for the turn before, is not shown.
-      sidecar.say({
-        'type': 'message',
-        'prompt': first,
-        'message': {'type': 'prompt_suggestion', 'suggestion': 'Stale'},
-      });
+      sidecar.message({'type': 'prompt_suggestion', 'suggestion': 'Stale'});
       expect(agent.suggestionFor(_session.path), isNull);
     },
   );
@@ -470,9 +474,8 @@ void main() {
     test('is asked for again when Claude has finished', () async {
       await agent.send(_session, 'Hello');
       final sidecar = sidecars.single;
-      sidecar.message(_result);
       expect(sidecar.sent, hasLength(1));
-      sidecar.about('done');
+      sidecar.message(_result);
       await pumpEventQueue();
       expect(sidecar.sent.last, {...asked, 'cwd': _session.projectDir});
     });
@@ -511,6 +514,169 @@ void main() {
         expect(agent.settingsFor(_session.path)?.effort, 'max');
       },
     );
+  });
+
+  group('the Claude Code of a session', () {
+    const init = {'type': 'system', 'subtype': 'init'};
+    Map<String, dynamic> tasks(List<Map<String, Object?>> tasks) => {
+      'type': 'system',
+      'subtype': 'background_tasks_changed',
+      'tasks': tasks,
+    };
+
+    test('shows what Claude says by itself when it has finished', () async {
+      await agent.send(_session, 'Hello');
+      final sidecar = sidecars.single;
+      sidecar.message(_assistant('Started'));
+      sidecar.message(_result);
+      sidecar.message({'type': 'prompt_suggestion', 'suggestion': 'Go on'});
+      expect(agent.busyIn(_session.path), isFalse);
+
+      // What it left running is done, and it is told so.
+      sidecar.message(init);
+      expect(agent.busyIn(_session.path), isTrue);
+      expect(agent.suggestionFor(_session.path), isNull);
+      sidecar.message(_assistant('Saw it finish'));
+      expect(replies(), ['Started', 'Saw it finish']);
+      sidecar.message(_result);
+      expect(agent.busyIn(_session.path), isFalse);
+    });
+
+    test('ends the turn when it stops by itself', () async {
+      await agent.send(_session, 'Hello');
+      sidecars.single.about('closed');
+      expect(agent.busyIn(_session.path), isFalse);
+      expect(replies(), ['Claude stopped without finishing its reply']);
+    });
+
+    test('is told to stop what Claude is doing', () async {
+      agent.interrupt(_session.path);
+      await agent.send(_session, 'Hello');
+      final sidecar = sidecars.single;
+      expect(sidecar.sentOf('interrupt'), isEmpty);
+
+      agent.interrupt(_session.path);
+      expect(sidecar.sent.last, {'type': 'interrupt', 'session': 'abc'});
+      sidecar.message({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'errors': ['[ede_diagnostic] result_type=user'],
+      });
+      // That is not something that went wrong.
+      expect(agent.busyIn(_session.path), isFalse);
+      expect(replies(), isEmpty);
+
+      // Nor is its stopping before it had the prompt.
+      await agent.send(_session, 'Again');
+      agent.interrupt(_session.path);
+      sidecar.about('closed');
+      expect(agent.busyIn(_session.path), isFalse);
+      expect(replies(), isEmpty);
+
+      // Nothing is stopped when Claude is not at work.
+      final sent = sidecar.sentOf('interrupt').length;
+      agent.interrupt(_session.path);
+      expect(sidecar.sentOf('interrupt'), hasLength(sent));
+    });
+
+    test('is told to stop what Claude has left running, with what it is '
+        'doing', () async {
+      await agent.send(_session, 'Hello');
+      final sidecar = sidecars.single;
+      sidecar.message(
+        tasks([
+          {
+            'task_id': 'b1',
+            'task_type': 'local_bash',
+            'description': 'Build it',
+          },
+          {
+            'task_id': 'a1',
+            'task_type': 'local_agent',
+            'description': 'Look around',
+          },
+          {'task_id': 'w1', 'task_type': 'monitor', 'ambient': true},
+        ]),
+      );
+      final running = agent.backgroundTasksIn(_session.path);
+      expect(
+        [for (final task in running) (task.description, task.subagent)],
+        [('Build it', false), ('Look around', true)],
+      );
+
+      agent.interrupt(_session.path);
+      expect(sidecar.sent.skip(1), [
+        {'type': 'interrupt', 'session': 'abc'},
+        {'type': 'stopTask', 'session': 'abc', 'task': 'b1'},
+        {'type': 'stopTask', 'session': 'abc', 'task': 'a1'},
+      ]);
+
+      // When Claude has finished, what it left running is stopped alone.
+      sidecar.message(_result);
+      await pumpEventQueue();
+      expect(agent.canInterrupt(_session.path), isTrue);
+      agent.interrupt(_session.path);
+      expect(sidecar.sentOf('interrupt'), hasLength(1));
+      expect(
+        [for (final stop in sidecar.sentOf('stopTask')) stop['task']],
+        ['b1', 'a1', 'b1', 'a1'],
+      );
+      sidecar.message(tasks([]));
+      expect(agent.canInterrupt(_session.path), isFalse);
+    });
+
+    test('is stopped when the session has been left alone', () async {
+      final agent = Agent(
+        idle: const Duration(milliseconds: 40),
+        start: ({required onMessage, required onExit}) async {
+          sidecars.add(FakeSidecar(onMessage, onExit));
+          return sidecars.last;
+        },
+      );
+      addTearDown(agent.dispose);
+      const wait = Duration(milliseconds: 100);
+      await agent.send(_session, 'Hello');
+      final sidecar = sidecars.single;
+      // Not while Claude is at work.
+      await Future<void>.delayed(wait);
+      expect(sidecar.sentOf('close'), isEmpty);
+
+      // Nor while something runs in the background.
+      sidecar.message(
+        tasks([
+          {'task_id': 'b1', 'task_type': 'local_bash'},
+        ]),
+      );
+      expect(agent.backgroundTasksIn(_session.path).single.id, 'b1');
+      sidecar.message(_result);
+      await Future<void>.delayed(wait);
+      expect(sidecar.sentOf('close'), isEmpty);
+
+      // Nor while the session is the one on the page. What only watches
+      // is not work.
+      agent.show(_session.path);
+      sidecar.message(
+        tasks([
+          {'task_id': 'w1', 'task_type': 'monitor', 'ambient': true},
+        ]),
+      );
+      expect(agent.backgroundTasksIn(_session.path), isEmpty);
+      await Future<void>.delayed(wait);
+      expect(sidecar.sentOf('close'), isEmpty);
+
+      agent.show('/sessions/other.jsonl');
+      expect(sidecar.sentOf('close'), isEmpty);
+      await Future<void>.delayed(wait);
+      expect(sidecar.sentOf('close'), [
+        {'type': 'close', 'session': 'abc'},
+      ]);
+      // It has stopped, as it was told to, and is not told again.
+      sidecar.about('closed');
+      await Future<void>.delayed(wait);
+      expect(sidecar.sentOf('close'), hasLength(1));
+      expect(replies, isNotNull);
+      expect(agent.turnFor(_session.path)!.replies, isEmpty);
+    });
   });
 
   test('stops the sidecar when it is disposed of', () async {
@@ -565,7 +731,6 @@ void main() {
       final sidecar = sidecars.single;
       expect(sidecar.sent.last['resumeAt'], 's1');
       sidecar.message(_result);
-      sidecar.about('done');
       await agent.send(_session, 'Three');
       expect(sidecar.sent.last.containsKey('resumeAt'), isFalse);
     });
@@ -580,13 +745,23 @@ void main() {
 
       sidecar.message(_result);
       sidecar.message({'type': 'prompt_suggestion', 'suggestion': 'Go on'});
-      sidecar.about('done');
       var told = 0;
       agent.addListener(() => told++);
       expect(agent.forget(_session.path), isTrue);
       expect(agent.turnFor(_session.path), isNull);
       expect(agent.suggestionFor(_session.path), isNull);
       expect(told, 1);
+      // Its Claude Code knows what was left behind, and is stopped.
+      expect(sidecar.sent.last, {
+        'type': 'close',
+        'session': 'abc',
+        'now': true,
+      });
+      // That it has stopped is not taken for the next one stopping.
+      await agent.send(_session, 'Two, again', resumeAt: 's1');
+      sidecar.about('closed');
+      expect(agent.busyIn(_session.path), isTrue);
+      expect(agent.turnFor(_session.path)!.replies, isEmpty);
     });
   });
 }

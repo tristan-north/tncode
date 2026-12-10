@@ -88,21 +88,6 @@ void main() {
     expect(replies(), isEmpty);
   });
 
-  test('tells how long Claude Code took to start', () async {
-    expect(turn.startup, isNull);
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(turn.add({'type': 'system', 'subtype': 'hook_started'}), isFalse);
-    expect(turn.startup, isNull);
-
-    expect(turn.add({'type': 'system', 'subtype': 'init'}), isTrue);
-    final startup = turn.startup!;
-    expect(startup, greaterThanOrEqualTo(const Duration(milliseconds: 20)));
-    expect(turn.age, greaterThanOrEqualTo(startup));
-    // It is the time of the first start, whatever comes later.
-    expect(turn.add({'type': 'system', 'subtype': 'init'}), isFalse);
-    expect(turn.startup, startup);
-  });
-
   test(
     'tracks model and effort from settings, init, and assistant messages',
     () {
@@ -436,6 +421,86 @@ void main() {
     });
     expect(turn.running, isFalse);
     expect(replies(), [(EntryKind.problem, 'It broke\nbadly')]);
+  });
+
+  test('Claude being told to stop is not an error', () {
+    turn
+      ..interrupt()
+      ..add({
+        'type': 'user',
+        'uuid': 'u9',
+        'message': {
+          'role': 'user',
+          'content': [_text('[Request interrupted by user]')],
+        },
+      })
+      ..add({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'errors': ['[ede_diagnostic] result_type=user'],
+      });
+    expect(turn.running, isFalse);
+    expect(replies(), [(EntryKind.note, 'Interrupted')]);
+
+    // What goes wrong afterwards is one.
+    turn
+      ..add({'type': 'system', 'subtype': 'init'})
+      ..add({'type': 'result', 'subtype': 'error_max_turns'});
+    expect(replies().last, (
+      EntryKind.problem,
+      'Claude stopped: error_max_turns',
+    ));
+  });
+
+  test('goes on when Claude does by itself, with what it says then', () {
+    turn
+      ..add(_assistant([_text('Started.')], uuid: 'a1'))
+      ..add({'type': 'result', 'subtype': 'success'})
+      ..suggestion = 'Go on';
+    expect(turn.running, isFalse);
+
+    expect(turn.add({'type': 'system', 'subtype': 'init'}), isTrue);
+    expect(turn.running, isTrue);
+    expect(turn.suggestion, isNull);
+    turn.add(_assistant([_text('It is done.')], uuid: 'a2'));
+    expect(replies(), [
+      (EntryKind.assistant, 'Started.'),
+      (EntryKind.assistant, 'It is done.'),
+    ]);
+    turn.add({'type': 'result', 'subtype': 'success'});
+    expect(turn.running, isFalse);
+  });
+
+  test('is not ended by the result of what Claude did before it took the '
+      'prompt', () {
+    Map<String, dynamic> taken(String state, [String? prompt]) => {
+      'type': 'command_lifecycle',
+      'command_uuid': prompt ?? turn.id,
+      'state': state,
+    };
+    turn
+      ..add(taken('queued'))
+      ..add(taken('completed', 'another'))
+      ..add({'type': 'result', 'subtype': 'success'});
+    expect(turn.running, isTrue);
+    turn
+      ..add(taken('started'))
+      ..add({'type': 'result', 'subtype': 'success'});
+    expect(turn.running, isFalse);
+
+    // One that is dropped before it is taken gets no result.
+    final dropped = LiveTurn(_session, 'Hello');
+    dropped.add({
+      'type': 'command_lifecycle',
+      'command_uuid': dropped.id,
+      'state': 'queued',
+    });
+    dropped.add({
+      'type': 'command_lifecycle',
+      'command_uuid': dropped.id,
+      'state': 'cancelled',
+    });
+    expect(dropped.running, isFalse);
   });
 
   test('messages that stop before a result end the turn badly', () {

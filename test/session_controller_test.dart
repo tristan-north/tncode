@@ -49,10 +49,16 @@ class _FakeSidecar implements Sidecar {
   _FakeSidecar(this.say);
 
   final void Function(Map<String, dynamic>) say;
+
+  /// The prompts that were sent.
   final sent = <Map<String, Object?>>[];
 
+  /// What else was asked of the sidecar.
+  final asked = <Map<String, Object?>>[];
+
   @override
-  void send(Map<String, Object?> message) => sent.add(message);
+  void send(Map<String, Object?> message) =>
+      (message['type'] == 'send' ? sent : asked).add(message);
 
   @override
   void kill() {}
@@ -60,9 +66,12 @@ class _FakeSidecar implements Sidecar {
   /// The id of the prompt that was sent.
   String get prompt => sent.single['prompt'] as String;
 
-  /// Says a message of the SDK for the prompt that was sent.
-  void message(Map<String, Object?> message) =>
-      say({'type': 'message', 'prompt': prompt, 'message': message});
+  /// Says a message of the SDK for the session that the prompt was sent to.
+  void message(Map<String, Object?> message) => say({
+    'type': 'message',
+    'session': sent.single['session'],
+    'message': message,
+  });
 }
 
 void main() {

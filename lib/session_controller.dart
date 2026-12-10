@@ -352,7 +352,8 @@ class SessionController extends ChangeNotifier implements Rewinder {
   bool _rewound = false;
 
   /// How long a session that is being written to goes before it is asked
-  /// again how full its context is. Claude Code is started for each asking.
+  /// again how full its context is. A Claude Code is started for the asking
+  /// when the session has none.
   static const _usageInterval = Duration(minutes: 1);
   Timer? _usageTimer;
 
@@ -487,6 +488,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
       // Sessions come latest first, and so do the projects made from them.
       _projects = {for (final s in sessions) s.projectDir}.toList();
       _session = _shownSession = session?.path;
+      agent?.show(_shownSession);
       _error = null;
       if (_store.takeOvertaken(session?.path)) {
         _notice =

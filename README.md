@@ -51,24 +51,44 @@ of one project work on the same files.
   commands and skills, which narrows as the name is typed. Up and Down pick
   one, Tab or Enter puts it in the box, a click does the same, and Escape
   closes the menu. Enter sends a command whose name is typed in full. The
-  commands are asked of a Claude Code that is started in the project for it
-  and is given no prompt.
+  commands are asked of a Claude Code that is at work in the project, or of
+  one that is started for it and is given no prompt.
 - `/rewind` is not sent to Claude. It lists the prompts of the session, and
   rewinds the conversation to before the one that is picked, as it does in
   Claude Code. See [Rewinding](#rewinding).
 - Escape pressed twice, within a second or so, empties the box, and in an
   empty box does what `/rewind` does.
+- What Claude has left running in the background, such as a command or a
+  subagent, is said over the box, a line for each.
+- While Claude is at work, or has anything running in the background,
+  "Interrupt" beside the box stops all of it. The reply ends where it is,
+  marked "Interrupted", and the next prompt goes on from there. Claude is
+  told of what was stopped in the background, and may say so in a reply of
+  its own. No key stops Claude: Escape would be too easy to press by
+  accident.
 - Ctrl+V, when the clipboard holds an image and no text, attaches the image
   to the prompt. The images attached are shown over the box, each with a
   button that takes it off, and Backspace in an empty box takes off the
   last. They are sent with what is typed, or by themselves. Flutter gives
   only the text of the clipboard, so the image comes from the app's runner,
   `linux/runner/my_application.cc`, as a PNG.
-- A new Claude Code is started for every prompt, and is given the prompt
-  when its MCP servers have connected, so that Claude has their tools from
-  the start. Under the box is how long that took for the last prompt, from
-  sending until Claude Code had it, and beside it, while Claude has been
-  asked for an answer and none of it has come, how long that has been.
+- A session has one Claude Code, which is started for the first prompt
+  that is sent to it and takes the prompts that follow. It is given its
+  first prompt when its MCP servers have connected, so that Claude has
+  their tools from the start. When Claude has been asked for an answer and
+  none of it has come for three seconds, how long that has been is said
+  under the box.
+- Work that Claude leaves running when it has replied, such as a command in
+  the background, stays with that Claude Code. When the work is done Claude
+  is told so and says what it has to say, with no prompt, and that is shown
+  under the last prompt as any reply is.
+- The Claude Code of a session is stopped when nothing has been done in the
+  session for ten minutes. It is kept while the session is the one on the
+  page, and while it has work running in the background. A rewind stops it
+  too, with what it has running, and the next prompt starts another. A
+  session is taken to be used either here or in Claude Code, and not in
+  both at once: its Claude Code here does not learn of what is written to
+  the transcript elsewhere.
 - A tool that auto mode will not decide on, and so asks permission for, is
   not allowed: there is nothing to ask with yet. A call that was not
   allowed, here or anywhere else, says so under its name.

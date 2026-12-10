@@ -15,6 +15,11 @@ import 'usage.dart';
 /// the transcript makes, known sooner, and [among] puts the two together.
 /// What only the turn has is the text that is still being written, and what
 /// a subagent does.
+///
+/// Claude can go on after it has finished, with no prompt: when work that
+/// it left running, such as a command in the background, is done, Claude
+/// Code tells it so and it answers. That belongs to this turn too, which is
+/// then [running] again.
 class LiveTurn {
   /// [images] are the files of the images that are sent with [text].
   LiveTurn(
@@ -54,9 +59,23 @@ class LiveTurn {
   /// they are read.
   bool _stale = false;
 
-  /// False once Claude has finished, or cannot go on.
+  /// False once Claude has finished, or cannot go on. True again when it
+  /// goes on by itself.
   bool get running => _running;
   bool _running = true;
+
+  /// What Claude Code last said it has done with the prompt: `queued`,
+  /// `started`, `completed` or `cancelled`. Null until it has said.
+  String? _taken;
+
+  /// Whether Claude was told to stop what it is doing now.
+  bool _interrupted = false;
+
+  /// Notes that Claude was told to stop, so that its stopping is not shown
+  /// as something that went wrong.
+  void interrupt() {
+    if (_running) _interrupted = true;
+  }
 
   /// The id of the model answering this turn, if known.
   String? get model => _model;
@@ -85,18 +104,8 @@ class LiveTurn {
   /// finished.
   String? suggestion;
 
-  /// How long ago the prompt was sent.
-  Duration get age => _clock.elapsed;
+  /// Runs from when the prompt was sent.
   final _clock = Stopwatch()..start();
-
-  /// How long it took for Claude Code to start and take the prompt: from
-  /// when the prompt was sent until Claude Code said that it was at work on
-  /// it. A new Claude Code is started for every prompt, and in this time
-  /// it reads the session and its settings, runs the hooks of a session's
-  /// start and connects to its MCP servers, which the sidecar waits for.
-  /// Null until it has started.
-  Duration? get startup => _startup;
-  Duration? _startup;
 
   /// How long Claude has been asked for more without any of it having come.
   /// Null when nothing is waited for: before Claude is first asked, while
@@ -213,9 +222,12 @@ class LiveTurn {
         switch (message['subtype']) {
           case 'init':
             var changed = false;
-            if (_startup == null) {
-              // The first thing that Claude Code says of a prompt.
-              _startup = _clock.elapsed;
+            if (!_running) {
+              // Claude Code says this before each time that Claude goes
+              // to work, and here nothing was sent: it goes on by itself.
+              _running = true;
+              _interrupted = false;
+              suggestion = null;
               changed = true;
             }
             final model = message['model'];
@@ -241,14 +253,30 @@ class LiveTurn {
             return false;
         }
         return true;
-      case 'result':
+      case 'command_lifecycle':
+        if (message['command_uuid'] != id) return false;
+        final state = message['state'];
+        final waited = _taken == 'queued';
+        _taken = state is String ? state : _taken;
+        // A prompt that was dropped before Claude took it gets no result.
+        if (state != 'cancelled' || !waited || !_running) return false;
         _running = false;
         _asked = null;
         questions = null;
         _endPartial();
+      case 'result':
+        _endPartial();
+        // Claude was at work by itself when the prompt came, and this is
+        // the end of that. The prompt is yet to be taken.
+        if (_taken == 'queued') break;
+        _running = false;
+        _asked = null;
+        questions = null;
+        final interrupted = _interrupted;
+        _interrupted = false;
         // An error of the API ends a turn with success, and is the text of
-        // Claude's last message.
-        if (message['subtype'] != 'success') {
+        // Claude's last message. Being told to stop ends it as an error.
+        if (message['subtype'] != 'success' && !interrupted) {
           final errors = message['errors'];
           final reasons = errors is List ? errors.whereType<String>() : null;
           _failure = reasons == null || reasons.isEmpty
@@ -269,7 +297,11 @@ class LiveTurn {
     _running = false;
     _asked = null;
     questions = null;
-    _failure = failure ?? 'Claude stopped without finishing its reply';
+    // One that was told to stop before Claude Code had the prompt.
+    if (failure != null || !_interrupted) {
+      _failure = failure ?? 'Claude stopped without finishing its reply';
+    }
+    _interrupted = false;
     _endPartial();
     _stale = true;
   }

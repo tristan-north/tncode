@@ -282,7 +282,8 @@ class _ComposerState extends State<Composer> {
 
   /// Escape pressed twice empties the box, and in an empty box rewinds, as
   /// in Claude Code. The first of the two is left to whatever else acts on
-  /// Escape.
+  /// Escape. It does not stop Claude, which would be too easy to do by
+  /// accident: the button beside the box does.
   KeyEventResult _escape(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent ||
         event.logicalKey != LogicalKeyboardKey.escape) {
@@ -364,6 +365,7 @@ class _ComposerState extends State<Composer> {
     // What Claude does and asks in another session is shown there.
     final turn = agent.turnFor(widget.session);
     final questions = agent.questionsFor(widget.session);
+    final tasks = agent.backgroundTasksIn(widget.session);
     // The box that comes back when the questions are answered is a new one,
     // which takes the keyboard as the first did.
     if (_asked && questions == null) _focusSoon();
@@ -416,19 +418,40 @@ class _ComposerState extends State<Composer> {
                           ),
                         ),
                       ),
-                    if (questions != null)
-                      QuestionPanel(
-                        // Its state is of these questions and no others.
-                        key: ObjectKey(questions),
-                        questions: questions,
-                        onAnswer: (answers) =>
-                            agent.answer(widget.session, answers),
-                        onDismiss: () => agent.dismissQuestions(widget.session),
-                      )
-                    else if (_rewinding)
-                      RewindPanel(rewinder: widget.rewinder, onDone: _rewound)
-                    else
-                      _buildField(suggestion, empty),
+                    _BackgroundTasks(tasks),
+                    // What stops Claude stands beside the box, at its foot.
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: questions != null
+                              ? QuestionPanel(
+                                  // Its state is of these questions and no
+                                  // others.
+                                  key: ObjectKey(questions),
+                                  questions: questions,
+                                  onAnswer: (answers) =>
+                                      agent.answer(widget.session, answers),
+                                  onDismiss: () =>
+                                      agent.dismissQuestions(widget.session),
+                                )
+                              : _rewinding
+                              ? RewindPanel(
+                                  rewinder: widget.rewinder,
+                                  onDone: _rewound,
+                                )
+                              : _buildField(suggestion, empty),
+                        ),
+                        if (agent.canInterrupt(widget.session))
+                          Padding(
+                            padding: const EdgeInsets.only(left: 8),
+                            child: _StopButton(
+                              background: tasks.isNotEmpty,
+                              onStop: () => agent.interrupt(widget.session),
+                            ),
+                          ),
+                      ],
+                    ),
                     if (turn != null)
                       // Its state is of this turn and no other.
                       _TurnTimes(key: ObjectKey(turn), turn: turn),
@@ -622,11 +645,98 @@ class _Attached extends StatelessWidget {
   }
 }
 
-/// What is being waited for, for the prompt that was sent last, and for how
-/// long: Claude Code to start, which it does anew for every prompt, and then
-/// Claude to begin each of its answers. Either is quick most of the time, so
-/// the times are there to be seen when it is not. How long the start took
-/// stays when it is over.
+/// What Claude has left running in the background of the session, a line
+/// for each, over the box. Nothing when there is none.
+class _BackgroundTasks extends StatelessWidget {
+  const _BackgroundTasks(this.tasks);
+
+  final List<BackgroundTask> tasks;
+
+  /// How many of the [tasks] have a line of their own. The rest are counted
+  /// on one more line.
+  static const shown = 4;
+
+  @override
+  Widget build(BuildContext context) {
+    if (tasks.isEmpty) return const SizedBox.shrink();
+    final style = monoStyle.copyWith(
+      fontSize: 11,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 5, left: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final task in tasks.take(shown))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(
+                '${task.subagent ? 'Subagent' : 'Command'} in the '
+                'background  ·  ${task.description}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+          if (tasks.length > shown)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(
+                'and ${tasks.length - shown} more in the background',
+                style: style,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What stops Claude, and what it has left running in the background,
+/// which there is when [background].
+class _StopButton extends StatelessWidget {
+  const _StopButton({required this.background, required this.onStop});
+
+  final bool background;
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: background
+          ? 'Stop what Claude is doing, and what runs in the background'
+          : 'Stop what Claude is doing',
+      child: OutlinedButton.icon(
+        onPressed: onStop,
+        icon: const Icon(Icons.stop, size: 16),
+        label: const Text('Interrupt'),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: colors.onSurfaceVariant,
+          // As tall as the box of one line.
+          minimumSize: const Size(0, _height),
+          maximumSize: const Size(double.infinity, _height),
+          // The theme's would make it lower.
+          visualDensity: VisualDensity.standard,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          textStyle: const TextStyle(fontSize: 13),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+          side: BorderSide(color: colors.outline),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ),
+    );
+  }
+
+  static const _height = 35.0;
+}
+
+/// How long Claude has been asked for an answer of which nothing has come,
+/// for the prompt that was sent last, once that is long enough to wonder
+/// about. An answer begins within a second or two most of the time, and
+/// nothing is said of that: the line would come and go with every call of a
+/// tool, and move the page each time.
 class _TurnTimes extends StatefulWidget {
   const _TurnTimes({super.key, required this.turn});
 
@@ -637,19 +747,34 @@ class _TurnTimes extends StatefulWidget {
 }
 
 class _TurnTimesState extends State<_TurnTimes> {
-  /// From this long on, a time is drawn to be noticed.
-  static const _slowStart = Duration(seconds: 3);
-  static const _slowAnswer = Duration(seconds: 10);
+  /// From this long on, the time is shown, and from this long on it is
+  /// drawn to be noticed.
+  static const _shown = Duration(seconds: 3);
+  static const _slow = Duration(seconds: 10);
 
-  /// Draws the times again while they are counted up.
+  /// Draws the time again while it is counted up.
   Timer? _tick;
 
   @override
   void initState() {
     super.initState();
-    if (!widget.turn.running) return;
+    _count();
+  }
+
+  @override
+  void didUpdateWidget(_TurnTimes old) {
+    super.didUpdateWidget(old);
+    // A turn that was over is at work again when Claude goes on by itself.
+    _count();
+  }
+
+  void _count() {
+    if (!widget.turn.running || _tick != null) return;
     _tick = Timer.periodic(const Duration(milliseconds: 100), (timer) {
-      if (!widget.turn.running) timer.cancel();
+      if (!widget.turn.running) {
+        timer.cancel();
+        _tick = null;
+      }
       setState(() {});
     });
   }
@@ -660,39 +785,20 @@ class _TurnTimesState extends State<_TurnTimes> {
     super.dispose();
   }
 
-  static String _seconds(Duration time) =>
-      '${(time.inMilliseconds / 1000).toStringAsFixed(1)} s';
-
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final turn = widget.turn;
-    final startup = turn.startup;
-    final waiting = turn.waiting;
-    // A prompt that never reached Claude Code says why in the conversation.
-    if (startup == null && !turn.running) return const SizedBox.shrink();
-    final start = startup ?? turn.age;
-    TextStyle noticed(bool slow) =>
-        TextStyle(color: slow ? colors.tertiary : colors.onSurfaceVariant);
+    final waiting = widget.turn.waiting;
+    if (waiting == null || waiting < _shown) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 5, left: 2),
-      child: Text.rich(
-        TextSpan(
-          children: [
-            TextSpan(
-              text: startup == null
-                  ? 'Starting Claude Code… ${_seconds(start)}'
-                  : 'Claude Code started in ${_seconds(start)}',
-              style: noticed(start >= _slowStart),
-            ),
-            if (waiting != null)
-              TextSpan(
-                text: '  ·  Waiting for Claude… ${_seconds(waiting)}',
-                style: noticed(waiting >= _slowAnswer),
-              ),
-          ],
+      child: Text(
+        'Waiting for Claude… '
+        '${(waiting.inMilliseconds / 1000).toStringAsFixed(1)} s',
+        style: monoStyle.copyWith(
+          fontSize: 11,
+          color: waiting >= _slow ? colors.tertiary : colors.onSurfaceVariant,
         ),
-        style: monoStyle.copyWith(fontSize: 11),
       ),
     );
   }

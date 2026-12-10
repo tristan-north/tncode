@@ -375,6 +375,11 @@ bool _denied(Map<String, dynamic> json, Object? call) {
     return output.isEmpty ? null : (EntryKind.output, output);
   }
 
+  // Claude Code writes this where Claude was told to stop.
+  if (text.startsWith('[Request interrupted by user')) {
+    return (EntryKind.note, 'Interrupted');
+  }
+
   if (text.startsWith('<task-notification>')) {
     return (
       EntryKind.note,

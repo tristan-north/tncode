@@ -58,6 +58,9 @@ void main() {
       'a task notification': _user(
         '<task-notification><summary>Done</summary></task-notification>',
       ),
+      'where Claude was told to stop': _user([
+        _text('[Request interrupted by user]'),
+      ]),
       'the result of a tool call': _user([
         {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'out'},
       ]),
