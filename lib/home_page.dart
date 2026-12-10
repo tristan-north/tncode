@@ -264,8 +264,11 @@ class _HomePageState extends State<HomePage> {
               _openSearch,
           const SingleActivator(LogicalKeyboardKey.keyN, control: true):
               _addNote,
-          const SingleActivator(LogicalKeyboardKey.keyT, control: true):
-              _controller.newSession,
+          const SingleActivator(
+            LogicalKeyboardKey.keyO,
+            control: true,
+            shift: true,
+          ): _controller.newSession,
           if (_searching)
             const SingleActivator(LogicalKeyboardKey.escape): _closeSearch,
         },

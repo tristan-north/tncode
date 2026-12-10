@@ -44,7 +44,7 @@ class SessionBar extends StatelessWidget {
               const SizedBox(width: 8),
             ],
             Tooltip(
-              message: 'New session in this project (Ctrl+T)',
+              message: 'New session in this project (Ctrl+Shift+O)',
               child: OutlinedButton(
                 onPressed: onNew,
                 style: OutlinedButton.styleFrom(
