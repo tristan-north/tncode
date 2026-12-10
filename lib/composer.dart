@@ -668,22 +668,19 @@ class _BackgroundTasks extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final task in tasks.take(shown))
+          for (final line in [
+            for (final task in tasks.take(shown))
+              '${task.subagent ? 'Subagent' : 'Command'} in the '
+                  'background  ·  ${task.description}',
+            if (tasks.length > shown)
+              'and ${tasks.length - shown} more in the background',
+          ])
             Padding(
               padding: const EdgeInsets.only(bottom: 3),
               child: Text(
-                '${task.subagent ? 'Subagent' : 'Command'} in the '
-                'background  ·  ${task.description}',
+                line,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: style,
-              ),
-            ),
-          if (tasks.length > shown)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 3),
-              child: Text(
-                'and ${tasks.length - shown} more in the background',
                 style: style,
               ),
             ),
@@ -752,7 +749,7 @@ class _TurnTimesState extends State<_TurnTimes> {
   static const _shown = Duration(seconds: 3);
   static const _slow = Duration(seconds: 10);
 
-  /// Draws the time again while it is counted up.
+  /// Draws the time again when it is next to be shown or has counted up.
   Timer? _tick;
 
   @override
@@ -764,19 +761,23 @@ class _TurnTimesState extends State<_TurnTimes> {
   @override
   void didUpdateWidget(_TurnTimes old) {
     super.didUpdateWidget(old);
-    // A turn that was over is at work again when Claude goes on by itself.
+    // Whether Claude is waited for changes with what comes of the turn.
     _count();
   }
 
+  /// Nothing is drawn, and so nothing counted, until the time is shown.
   void _count() {
-    if (!widget.turn.running || _tick != null) return;
-    _tick = Timer.periodic(const Duration(milliseconds: 100), (timer) {
-      if (!widget.turn.running) {
-        timer.cancel();
-        _tick = null;
-      }
-      setState(() {});
-    });
+    _tick?.cancel();
+    _tick = null;
+    final waiting = widget.turn.waiting;
+    if (waiting == null) return;
+    _tick = Timer(
+      waiting < _shown ? _shown - waiting : const Duration(milliseconds: 100),
+      () {
+        setState(() {});
+        _count();
+      },
+    );
   }
 
   @override

@@ -48,19 +48,13 @@ class Agent extends ChangeNotifier {
   /// when neither is so.
   final Duration idle;
 
-  /// The sessions that have a Claude Code, by id, each with its path.
-  final _open = <String, String>{};
+  /// The Claude Code of each session that has one, by the session's id.
+  final _open = <String, _ClaudeCode>{};
 
   /// The ids of the sessions whose Claude Code was told to stop and has not
   /// said that it has.
   final _closing = <String>{};
 
-  /// What each session has running in the background, by path.
-  final _tasks = <String, List<BackgroundTask>>{};
-
-  /// Since when each session with a Claude Code has been left alone, by
-  /// path.
-  final _idleSince = <String, DateTime>{};
   Timer? _idleTimer;
 
   /// The path of the session that the page shows.
@@ -69,35 +63,31 @@ class Agent extends ChangeNotifier {
   /// Says which session the page shows, whose Claude Code is kept.
   void show(String? path) {
     if (path == _shown) return;
-    final before = _shown;
     _shown = path;
-    // The one that was shown is left alone from now.
-    if (before != null && _idleSince.containsKey(before)) {
-      _idleSince[before] = DateTime.now();
-    }
     _closeIdle();
   }
 
   /// What Claude has left running in the background in the session at
   /// [path], such as commands and subagents, the oldest first.
   List<BackgroundTask> backgroundTasksIn(String? path) =>
-      _tasks[path] ?? const [];
+      _open[_turns[path]?.session.id]?.tasks ?? const [];
 
   /// Stops the Claude Code of each session that has been left alone for
-  /// long enough, and looks again when the next one will have been.
+  /// long enough, and looks again when the next one will have been. It is
+  /// called whenever a session comes to be in use or is no longer, and so
+  /// notes from when each is left alone.
   void _closeIdle() {
     _idleTimer?.cancel();
     _idleTimer = null;
     if (_disposed) return;
     final now = DateTime.now();
     Duration? next;
-    for (final MapEntry(key: id, value: path) in _open.entries.toList()) {
-      if (path == _shown ||
-          busyIn(path) ||
-          backgroundTasksIn(path).isNotEmpty) {
+    for (final MapEntry(key: id, value: code) in _open.entries.toList()) {
+      if (code.path == _shown || canInterrupt(code.path)) {
+        code.idleSince = null;
         continue;
       }
-      final left = idle - now.difference(_idleSince[path] ??= now);
+      final left = idle - now.difference(code.idleSince ??= now);
       if (left <= Duration.zero) {
         _close(id);
       } else if (next == null || left < next) {
@@ -111,11 +101,8 @@ class Agent extends ChangeNotifier {
   /// at once when [now], and otherwise when it has written what it is
   /// writing.
   void _close(String id, {bool now = false}) {
-    final path = _open.remove(id);
-    if (path == null) return;
+    if (_open.remove(id) == null) return;
     _closing.add(id);
-    _tasks.remove(path);
-    _idleSince.remove(path);
     _sidecar?.send({'type': 'close', 'session': id, if (now) 'now': true});
   }
 
@@ -223,12 +210,12 @@ class Agent extends ChangeNotifier {
   /// in the background, and may say so.
   void interrupt(String? path) {
     final turn = _turns[path];
-    final id = _open.entries.where((e) => e.value == path).firstOrNull?.key;
-    if (turn != null && turn.running) {
+    if (turn == null) return;
+    final id = turn.session.id;
+    if (turn.running) {
       turn.interrupt();
-      _sidecar?.send({'type': 'interrupt', 'session': turn.session.id});
+      _sidecar?.send({'type': 'interrupt', 'session': id});
     }
-    if (id == null) return;
     for (final task in backgroundTasksIn(path)) {
       _sidecar?.send({'type': 'stopTask', 'session': id, 'task': task.id});
     }
@@ -316,12 +303,9 @@ class Agent extends ChangeNotifier {
         'is not there',
       );
     } else {
-      // A rewind has the sidecar stop the Claude Code that is there.
-      if (resumeAt != null && _open.containsKey(session.id)) {
-        _closing.add(session.id);
-      }
-      _open[session.id] = session.path;
-      _idleSince.remove(session.path);
+      // A rewind is what a Claude Code is started with.
+      if (resumeAt != null) _close(session.id, now: true);
+      (_open[session.id] ??= _ClaudeCode(session.path)).idleSince = null;
       sidecar.send({
         'type': 'send',
         'prompt': turn.id,
@@ -382,8 +366,6 @@ class Agent extends ChangeNotifier {
     _usageAsked.clear();
     _open.clear();
     _closing.clear();
-    _tasks.clear();
-    _idleSince.clear();
     _idleTimer?.cancel();
     _idleTimer = null;
   }
@@ -486,20 +468,18 @@ class Agent extends ChangeNotifier {
         // One that was told to stop. The session may have another by now,
         // which a prompt that was sent since has had started.
         if (session is! String || _closing.remove(session)) return;
-        final path = _open.remove(session);
-        _tasks.remove(path);
-        _idleSince.remove(path);
+        _open.remove(session);
         // It stopped by itself, and whatever it was doing with it.
         turn?.end();
         _notifyNow();
     }
   }
 
-  /// Takes the list of what the session at [path] has running in the
-  /// background, which Claude Code gives whole whenever it changes.
-  void _tasksChanged(String? path, Object? tasks) {
-    if (path == null || tasks is! List) return;
-    final running = [
+  /// Takes the list of what [code] has running in the background, which
+  /// it gives whole whenever it changes.
+  void _tasksChanged(_ClaudeCode? code, Object? tasks) {
+    if (code == null || tasks is! List) return;
+    code.tasks = [
       for (final task in tasks)
         // What only watches is not work.
         if (task is Map && task['ambient'] != true)
@@ -509,20 +489,15 @@ class Agent extends ChangeNotifier {
               _ => '${task['task_type'] ?? 'Task'}',
             }, subagent: task['task_type'] == 'local_agent'),
     ];
-    final had = backgroundTasksIn(path).isNotEmpty;
-    _tasks[path] = running;
-    if (had && running.isEmpty) _idleSince[path] = DateTime.now();
     _closeIdle();
     _notifyNow();
   }
 
-  /// Claude has gone to work on [turn], or has finished.
+  /// Claude has gone to work on [turn] by itself, or has finished.
   void _worked(LiveTurn turn) {
-    if (turn.running) return;
-    _idleSince[turn.session.path] = DateTime.now();
     _closeIdle();
     // The prompt and its replies are in the context now.
-    loadUsage(turn.session);
+    if (!turn.running) loadUsage(turn.session);
   }
 
   void _exited(String reason) {
@@ -550,4 +525,18 @@ class Agent extends ChangeNotifier {
     _notifyTimer = null;
     if (!_disposed) notifyListeners();
   }
+}
+
+/// The Claude Code of a session, which the sidecar keeps.
+class _ClaudeCode {
+  _ClaudeCode(this.path);
+
+  /// The path of its session.
+  final String path;
+
+  /// What it has running in the background, the oldest first.
+  List<BackgroundTask> tasks = const [];
+
+  /// Since when its session has been left alone. Null while it is in use.
+  DateTime? idleSince;
 }

@@ -64,9 +64,8 @@ class LiveTurn {
   bool get running => _running;
   bool _running = true;
 
-  /// What Claude Code last said it has done with the prompt: `queued`,
-  /// `started`, `completed` or `cancelled`. Null until it has said.
-  String? _taken;
+  /// Whether Claude Code has the prompt and has yet to take it.
+  bool _queued = false;
 
   /// Whether Claude was told to stop what it is doing now.
   bool _interrupted = false;
@@ -226,7 +225,6 @@ class LiveTurn {
               // Claude Code says this before each time that Claude goes
               // to work, and here nothing was sent: it goes on by itself.
               _running = true;
-              _interrupted = false;
               suggestion = null;
               changed = true;
             }
@@ -256,24 +254,17 @@ class LiveTurn {
       case 'command_lifecycle':
         if (message['command_uuid'] != id) return false;
         final state = message['state'];
-        final waited = _taken == 'queued';
-        _taken = state is String ? state : _taken;
+        final waited = _queued;
+        if (state is String) _queued = state == 'queued';
         // A prompt that was dropped before Claude took it gets no result.
         if (state != 'cancelled' || !waited || !_running) return false;
-        _running = false;
-        _asked = null;
-        questions = null;
-        _endPartial();
+        _stop();
       case 'result':
         _endPartial();
         // Claude was at work by itself when the prompt came, and this is
         // the end of that. The prompt is yet to be taken.
-        if (_taken == 'queued') break;
-        _running = false;
-        _asked = null;
-        questions = null;
-        final interrupted = _interrupted;
-        _interrupted = false;
+        if (_queued) break;
+        final interrupted = _stop();
         // An error of the API ends a turn with success, and is the text of
         // Claude's last message. Being told to stop ends it as an error.
         if (message['subtype'] != 'success' && !interrupted) {
@@ -294,16 +285,22 @@ class LiveTurn {
   /// which a result has said already, or something broke.
   void end([String? failure]) {
     if (!_running) return;
+    // One that was told to stop before Claude Code had the prompt.
+    if (!_stop() || failure != null) {
+      _failure = failure ?? 'Claude stopped without finishing its reply';
+    }
+    _stale = true;
+  }
+
+  /// Has Claude no longer at work. Returns whether it was told to stop.
+  bool _stop() {
     _running = false;
     _asked = null;
     questions = null;
-    // One that was told to stop before Claude Code had the prompt.
-    if (failure != null || !_interrupted) {
-      _failure = failure ?? 'Claude stopped without finishing its reply';
-    }
-    _interrupted = false;
     _endPartial();
-    _stale = true;
+    final interrupted = _interrupted;
+    _interrupted = false;
+    return interrupted;
   }
 
   bool _addStreamEvent(Object? event) {

@@ -25,9 +25,9 @@
 //       id of the prompt's message in the transcript of the session.
 //       `resumeAt`, which may be left out, is the id of a line in the
 //       transcript of the session. The conversation then goes on from that
-//       line, and what came after it is left behind: a rewind. The Claude
-//       Code of the session, if there is one, is stopped for it, and
-//       another started.
+//       line, and what came after it is left behind: a rewind. It is what
+//       a Claude Code is started with, so the app sends a "close" before
+//       it when the session has one.
 //       A prompt that is sent while Claude is at work is taken into that
 //       work by Claude Code, so the app does not send one then.
 //   {type: "interrupt", session}
@@ -244,12 +244,11 @@ function close(running, now) {
 }
 
 async function send(request) {
-  const { session, resumeAt } = request;
+  const { session } = request;
   let running = live.get(session);
-  // A rewind is what a Claude Code is started with, and one that is
-  // stopping takes no more.
-  if (running && (running.closing || resumeAt)) {
-    await close(running, Boolean(resumeAt));
+  // One that is stopping takes no more.
+  if (running?.closing) {
+    await running.ended;
     // Another prompt may have started one meanwhile.
     running = live.get(session);
   }
