@@ -12,10 +12,14 @@
 // Each line of stdin and of stdout is one JSON object. Logs go to stderr.
 //
 // From the app:
-//   {type: "send", prompt, text, images, cwd, session, fresh, resumeAt}
+//   {type: "send", prompt, text, images, cwd, session, code, fresh, resumeAt}
 //       Send `text` as the next prompt of the session with id `session`,
 //       with `cwd` as the working directory. It goes to the Claude Code of
-//       the session, and one is started when there is none. When `fresh` is
+//       the session that the app names `code`, which is started when it is
+//       not there, once the one before it has stopped. `code` is a number
+//       that the app makes up, another for each Claude Code that a session
+//       is to have, and all that is said from here of that Claude Code has
+//       it. A prompt for one that has stopped is dropped. When `fresh` is
 //       true, which it need not be given as otherwise, the session is a new
 //       one that gets `session`, a UUID that the app makes up, as its id.
 //       `images`, which may be left out, are sent with it: each
@@ -30,16 +34,18 @@
 //       it when the session has one.
 //       A prompt that is sent while Claude is at work is taken into that
 //       work by Claude Code, so the app does not send one then.
-//   {type: "interrupt", session}
-//       Stop what Claude is doing in the session. Its Claude Code stays.
-//   {type: "stopTask", session, task}
+//   {type: "interrupt", session, code}
+//       Stop what Claude is doing in the Claude Code `code` of the session,
+//       which stays. One that has not started, as the one before it is
+//       still stopping, is not started, and a "closed" says so.
+//   {type: "stopTask", session, code, task}
 //       Stop the work with the id `task` that Claude has left running in
-//       the background of the session, as its "background_tasks_changed"
+//       the background of the Claude Code, as its "background_tasks_changed"
 //       messages name it.
-//   {type: "close", session, now}
-//       Stop the Claude Code of the session, and with it the work that it
-//       has left running. It is let finish what it is writing, unless `now`
-//       is true. The next prompt starts another.
+//   {type: "close", session, code, now}
+//       Stop the Claude Code `code` of the session, and with it the work
+//       that it has left running. It is let finish what it is writing,
+//       unless `now` is true. The next prompt is sent with another `code`.
 //   {type: "reply", request, result}
 //       The answer to an "ask": a PermissionResult of the SDK.
 //   {type: "commands", cwd}
@@ -56,10 +62,10 @@
 //       version of Claude Code that the SDK here was made for. Either
 //       version is null when it could not be found out.
 //   {type: "fatal", message}       Cannot start. The sidecar then exits.
-//   {type: "message", session, message}
+//   {type: "message", session, code, message}
 //       A message of the SDK (an SDKMessage) from the Claude Code of the
 //       session, unchanged.
-//   {type: "ask", session, request, tool, input}
+//   {type: "ask", session, code, request, tool, input}
 //       The SDK asks whether `tool` may be used with `input` (its canUseTool).
 //       AskUserQuestion comes this way. Answer with a "reply".
 //   {type: "commands", cwd, commands}
@@ -71,13 +77,13 @@
 //       `rate_limits`, and `settings` what its getSettings says, which has
 //       the model and effort in `applied`. All are unchanged, and any is
 //       null when it could not be found out.
-//   {type: "settings", session, settings}
+//   {type: "settings", session, code, settings}
 //       What the SDK's getSettings says for the Claude Code of the session,
 //       unchanged, when it has started.
-//   {type: "error", session, message}
+//   {type: "error", session, code, message}
 //       The SDK threw. A "closed" follows.
-//   {type: "closed", session}
-//       The Claude Code of the session has stopped, and has no more
+//   {type: "closed", session, code}
+//       The Claude Code `code` of the session has stopped, and has no more
 //       messages.
 //
 // The sidecar exits when its stdin closes, which is when the app has gone.
@@ -205,12 +211,18 @@ async function mcpServersConnected(running) {
 }
 
 /**
- * The Claude Code of each session that has one, by the session's id: its
- * `query`, the `push` that gives it a prompt, the `interrupt` that stops what
+ * The Claude Code of each session that has one, by the session's id: the
+ * `code` that the app names it by, its `query`, the `push` that gives it a prompt, the `interrupt` that stops what
  * Claude is doing, the `end` that lets it stop when it has no more to say,
  * whether it is `closing`, and `ended`, which resolves when it has stopped.
  */
 const live = new Map();
+
+/**
+ * The `code` of each Claude Code that has stopped, or was told to stop
+ * before it was started. None of them is started again.
+ */
+const gone = new Set();
 
 /** The message that gives Claude the prompt of a "send". */
 function promptMessage({ prompt, text, images = [] }) {
@@ -244,21 +256,22 @@ function close(running, now) {
 }
 
 async function send(request) {
-  const { session } = request;
-  let running = live.get(session);
-  // One that is stopping takes no more.
-  if (running?.closing) {
-    await running.ended;
-    // Another prompt may have started one meanwhile.
-    running = live.get(session);
+  const { session, code } = request;
+  // The one before it is stopping, as the app told it to.
+  for (let before; (before = live.get(session)) && before.code !== code; ) {
+    await before.ended;
   }
+  // It stopped by itself and the app did not know yet, or the app had it
+  // stopped while the one before it was waited for.
+  if (gone.has(code)) return;
+  const running = live.get(session);
   if (running) return running.push(promptMessage(request));
   start(request);
 }
 
 /** Starts the Claude Code of a session, and gives it its first prompt. */
 function start(request) {
-  const { cwd, session, fresh, resumeAt } = request;
+  const { cwd, session, code, fresh, resumeAt } = request;
 
   // The prompts that Claude Code has not taken yet, and what is called when
   // another comes or there will be no more.
@@ -268,6 +281,7 @@ function start(request) {
   let given = false;
   let ended;
   const running = {
+    code,
     query: null,
     cwd,
     closing: false,
@@ -310,7 +324,7 @@ function start(request) {
           resolve({ behavior: 'deny', message: 'The request was cancelled.' });
         }
       });
-      emit({ type: 'ask', session, request, tool, input });
+      emit({ type: 'ask', session, code, request, tool, input });
     });
 
   (async () => {
@@ -336,33 +350,54 @@ function start(request) {
       // version. The prompt is sent all the same.
       Promise.resolve(running.query.getSettings?.())
         .then((settings) => {
-          if (settings) emit({ type: 'settings', session, settings });
+          if (settings) emit({ type: 'settings', session, code, settings });
         })
         .catch((error) =>
           log('could not ask for the settings:', error?.message ?? error),
         );
       for await (const message of running.query) {
-        emit({ type: 'message', session, message });
+        emit({ type: 'message', session, code, message });
       }
     } catch (error) {
       log(error);
       // A Claude Code that was stopped, or that had a turn end badly, as an
       // interrupted one does, says that it failed when it stops.
       if (!running.closing) {
-        emit({ type: 'error', session, message: String(error?.message ?? error) });
+        emit({
+          type: 'error',
+          session,
+          code,
+          message: String(error?.message ?? error),
+        });
       }
     } finally {
       queries.delete(running.query);
       if (live.get(session) === running) live.delete(session);
       running.end();
-      emit({ type: 'closed', session });
+      gone.add(code);
+      emit({ type: 'closed', session, code });
       ended();
     }
   })();
 }
 
-function interrupt({ session }) {
-  Promise.resolve(live.get(session)?.interrupt()).catch((error) =>
+/** The Claude Code `code` of the session, if it has been started. */
+function started({ session, code }) {
+  const running = live.get(session);
+  return running?.code === code ? running : null;
+}
+
+function interrupt(request) {
+  const running = started(request);
+  if (!running) {
+    // Its prompt waits for the one before it to stop, and is not to be
+    // given.
+    const { session, code } = request;
+    if (gone.has(code)) return;
+    gone.add(code);
+    return emit({ type: 'closed', session, code });
+  }
+  Promise.resolve(running.interrupt()).catch((error) =>
     log('could not interrupt:', error?.message ?? error),
   );
 }
@@ -401,8 +436,9 @@ async function askClaudeCode(options, ask) {
   }
 }
 
-function stopTask({ session, task }) {
-  Promise.resolve(live.get(session)?.query?.stopTask(task)).catch((error) =>
+function stopTask(request) {
+  const { task } = request;
+  Promise.resolve(started(request)?.query?.stopTask(task)).catch((error) =>
     log('could not stop the task:', error?.message ?? error),
   );
 }
@@ -429,7 +465,9 @@ async function askLive(running, ask) {
 async function commands({ cwd }) {
   const found =
     (await askLive(
-      [...live.values()].find((running) => running.cwd === cwd),
+      [...live.values()].find(
+        (running) => running.cwd === cwd && !running.closing,
+      ),
       (running) => running.supportedCommands(),
     )) ??
     (await askClaudeCode({ cwd }, (running) => running.supportedCommands()));
@@ -508,8 +546,10 @@ lines.on('line', (line) => {
   else if (request?.type === 'interrupt') interrupt(request);
   else if (request?.type === 'stopTask') stopTask(request);
   else if (request?.type === 'close') {
-    const running = live.get(request.session);
+    const running = started(request);
     if (running) close(running, request.now === true);
+    // One that has not started is not to be.
+    else gone.add(request.code);
   }
   else if (request?.type === 'reply') reply(request);
   else if (request?.type === 'commands') commands(request);

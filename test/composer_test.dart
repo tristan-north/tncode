@@ -218,7 +218,7 @@ void main() {
 
     await tester.tap(find.text('Interrupt'));
     expect(stops(), [
-      {'type': 'interrupt', 'session': 'abc'},
+      {'type': 'interrupt', 'session': 'abc', 'code': 1},
     ]);
 
     // What Claude has left running is said over the box, and is stopped
@@ -236,7 +236,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     await tester.tap(find.text('Interrupt'));
     expect(sidecar.sentOf('stopTask'), [
-      {'type': 'stopTask', 'session': 'abc', 'task': 'b1'},
+      {'type': 'stopTask', 'session': 'abc', 'code': 1, 'task': 'b1'},
     ]);
 
     sidecar.message({

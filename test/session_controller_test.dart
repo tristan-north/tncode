@@ -70,6 +70,7 @@ class _FakeSidecar implements Sidecar {
   void message(Map<String, Object?> message) => say({
     'type': 'message',
     'session': sent.single['session'],
+    'code': sent.single['code'],
     'message': message,
   });
 }

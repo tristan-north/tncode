@@ -27,12 +27,16 @@ class FakeSidecar implements Sidecar {
   Object? get prompt => sent.lastWhere((m) => m['type'] == 'send')['prompt'];
 
   /// Says something of the given type about the session that a prompt was
-  /// sent to last.
-  void about(String type, [Map<String, Object?> more = const {}]) => say({
-    'type': type,
-    'session': sent.lastWhere((m) => m['type'] == 'send')['session'],
-    ...more,
-  });
+  /// sent to last, as its Claude Code.
+  void about(String type, [Map<String, Object?> more = const {}]) {
+    final last = sent.lastWhere((m) => m['type'] == 'send');
+    say({
+      'type': type,
+      'session': last['session'],
+      'code': last['code'],
+      ...more,
+    });
+  }
 
   /// What was sent of the given type.
   List<Map<String, Object?>> sentOf(String type) => [
@@ -104,6 +108,7 @@ void main() {
         'text': 'Hello',
         'cwd': _session.projectDir,
         'session': 'abc',
+        'code': 1,
       },
     ]);
     sidecars.single.message(_assistant('Hi'));
@@ -153,7 +158,12 @@ void main() {
       },
     };
     void say(String session, String type, Map<String, Object?> more) =>
-        sidecar.say({'type': type, 'session': session, ...more});
+        sidecar.say({
+          'type': type,
+          'session': session,
+          'code': session == one ? 1 : 2,
+          ...more,
+        });
 
     say(one, 'message', {'message': _assistant('For one')});
     say(two, 'message', {'message': _assistant('For two')});
@@ -480,6 +490,24 @@ void main() {
       expect(sidecar.sent.last, {...asked, 'cwd': _session.projectDir});
     });
 
+    test('is asked for again when Claude Code broke or stopped', () async {
+      await agent.send(_session, 'Hello');
+      final sidecar = sidecars.single;
+      sidecar.about('error', {'message': 'Boom'});
+      await pumpEventQueue();
+      expect(sidecar.sentOf('usage'), hasLength(1));
+      sidecar.say({'type': 'usage', 'session': 'abc'});
+      // Once for the two that say so.
+      sidecar.about('closed');
+      await pumpEventQueue();
+      expect(sidecar.sentOf('usage'), hasLength(1));
+
+      await agent.send(_session, 'Again');
+      sidecar.about('closed');
+      await pumpEventQueue();
+      expect(sidecar.sentOf('usage'), hasLength(2));
+    });
+
     test(
       'seeds a turn with known settings and updates on settings message',
       () async {
@@ -556,7 +584,11 @@ void main() {
       expect(sidecar.sentOf('interrupt'), isEmpty);
 
       agent.interrupt(_session.path);
-      expect(sidecar.sent.last, {'type': 'interrupt', 'session': 'abc'});
+      expect(sidecar.sent.last, {
+        'type': 'interrupt',
+        'session': 'abc',
+        'code': 1,
+      });
       sidecar.message({
         'type': 'result',
         'subtype': 'error_during_execution',
@@ -606,9 +638,9 @@ void main() {
 
       agent.interrupt(_session.path);
       expect(sidecar.sent.skip(1), [
-        {'type': 'interrupt', 'session': 'abc'},
-        {'type': 'stopTask', 'session': 'abc', 'task': 'b1'},
-        {'type': 'stopTask', 'session': 'abc', 'task': 'a1'},
+        {'type': 'interrupt', 'session': 'abc', 'code': 1},
+        {'type': 'stopTask', 'session': 'abc', 'code': 1, 'task': 'b1'},
+        {'type': 'stopTask', 'session': 'abc', 'code': 1, 'task': 'a1'},
       ]);
 
       // When Claude has finished, what it left running is stopped alone.
@@ -668,7 +700,7 @@ void main() {
       expect(sidecar.sentOf('close'), isEmpty);
       await Future<void>.delayed(wait);
       expect(sidecar.sentOf('close'), [
-        {'type': 'close', 'session': 'abc'},
+        {'type': 'close', 'session': 'abc', 'code': 1},
       ]);
       // It has stopped, as it was told to, and is not told again.
       sidecar.about('closed');
@@ -755,13 +787,46 @@ void main() {
       expect(sidecar.sent.last, {
         'type': 'close',
         'session': 'abc',
+        'code': 1,
         'now': true,
       });
-      // That it has stopped is not taken for the next one stopping.
+      // The next prompt is for another, and nothing that the one that was
+      // stopped says is taken for its own: not its work, nor what it has
+      // running, nor that it has stopped.
       await agent.send(_session, 'Two, again', resumeAt: 's1');
-      sidecar.about('closed');
+      expect(sidecar.sent.last['code'], 2);
+      void stopped(String type, [Map<String, Object?> more = const {}]) =>
+          sidecar.say({'type': type, 'session': 'abc', 'code': 1, ...more});
+      stopped('message', {'message': _assistant('Of before')});
+      stopped('message', {'message': _result});
+      stopped('message', {
+        'message': {
+          'type': 'system',
+          'subtype': 'background_tasks_changed',
+          'tasks': [
+            {'task_id': 'b1', 'task_type': 'local_bash'},
+          ],
+        },
+      });
+      stopped('error', {'message': 'Boom'});
+      stopped('closed');
       expect(agent.busyIn(_session.path), isTrue);
       expect(agent.turnFor(_session.path)!.replies, isEmpty);
+      expect(agent.backgroundTasksIn(_session.path), isEmpty);
+      // What it asks is refused, as nobody is there to answer.
+      stopped('ask', {'request': 7, 'tool': 'AskUserQuestion', 'input': {}});
+      expect(agent.questionsFor(_session.path), isNull);
+      expect(sidecar.sent.last['request'], 7);
+      expect((sidecar.sent.last['result'] as Map)['behavior'], 'deny');
+
+      // Its own are.
+      sidecar.message(_assistant('Of now'));
+      expect(replies(), ['Of now']);
+      sidecar.about('closed');
+      expect(agent.busyIn(_session.path), isFalse);
+      // The one after it is another again.
+      await agent.send(_session, 'Three');
+      expect(sidecar.sent.last['code'], 3);
     });
   });
 }

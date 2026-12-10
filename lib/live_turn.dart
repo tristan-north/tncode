@@ -225,6 +225,8 @@ class LiveTurn {
               // Claude Code says this before each time that Claude goes
               // to work, and here nothing was sent: it goes on by itself.
               _running = true;
+              // What went wrong before is not how this turn ends now.
+              _failure = null;
               suggestion = null;
               changed = true;
             }
@@ -263,7 +265,11 @@ class LiveTurn {
         _endPartial();
         // Claude was at work by itself when the prompt came, and this is
         // the end of that. The prompt is yet to be taken.
-        if (_queued) break;
+        if (_queued) {
+          // What was told to stop is that work, and not the prompt.
+          _interrupted = false;
+          break;
+        }
         final interrupted = _stop();
         // An error of the API ends a turn with success, and is the text of
         // Claude's last message. Being told to stop ends it as an error.

@@ -61,6 +61,12 @@ void main() {
       'where Claude was told to stop': _user([
         _text('[Request interrupted by user]'),
       ]),
+      'where Claude was told to stop in a tool call': _user([
+        _text('[Request interrupted by user for tool use]'),
+      ]),
+      'a prompt that starts as that does': _user(
+        '[Request interrupted by user] is in my log. Why?',
+      ),
       'the result of a tool call': _user([
         {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'out'},
       ]),
@@ -85,6 +91,15 @@ void main() {
       ));
       expect(promptOf(messages['images alone']!), (text: '', images: 1));
       expect(promptOf(messages['a slash command']!)!.text, '/clear');
+      expect(promptOf(messages['where Claude was told to stop']!), isNull);
+      expect(
+        promptOf(messages['where Claude was told to stop in a tool call']!),
+        isNull,
+      );
+      expect(
+        promptOf(messages['a prompt that starts as that does']!)!.text,
+        '[Request interrupted by user] is in my log. Why?',
+      );
       expect(promptOf(messages['the result of a tool call']!), isNull);
       expect(promptOf(messages['a note to Claude']!), isNull);
       expect(promptOf(messages['a summary']!), isNull);

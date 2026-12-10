@@ -347,6 +347,11 @@ bool _denied(Map<String, dynamic> json, Object? call) {
   );
 }
 
+const _interruptions = {
+  '[Request interrupted by user]',
+  '[Request interrupted by user for tool use]',
+};
+
 /// Turns the raw text of a user turn into the kind and text of what the
 /// person actually saw or typed: slash commands, shell escapes and their
 /// output are stored wrapped in tags. Null for a turn that is bookkeeping
@@ -375,10 +380,9 @@ bool _denied(Map<String, dynamic> json, Object? call) {
     return output.isEmpty ? null : (EntryKind.output, output);
   }
 
-  // Claude Code writes this where Claude was told to stop.
-  if (text.startsWith('[Request interrupted by user')) {
-    return (EntryKind.note, 'Interrupted');
-  }
+  // Claude Code writes one of these where Claude was told to stop. A prompt
+  // that only starts like them is a prompt.
+  if (_interruptions.contains(text)) return (EntryKind.note, 'Interrupted');
 
   if (text.startsWith('<task-notification>')) {
     return (

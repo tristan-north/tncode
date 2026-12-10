@@ -503,6 +503,35 @@ void main() {
     expect(dropped.running, isFalse);
   });
 
+  test('being told to stop what Claude did before it took the prompt does '
+      'not hide what goes wrong with the prompt', () {
+    Map<String, dynamic> taken(String state) => {
+      'type': 'command_lifecycle',
+      'command_uuid': turn.id,
+      'state': state,
+    };
+    turn
+      ..add(taken('queued'))
+      ..interrupt()
+      ..add({'type': 'result', 'subtype': 'error_during_execution'});
+    expect(turn.running, isTrue);
+    expect(replies(), isEmpty);
+    turn
+      ..add(taken('started'))
+      ..add({'type': 'result', 'subtype': 'error_max_turns'});
+    expect(replies(), [(EntryKind.problem, 'Claude stopped: error_max_turns')]);
+  });
+
+  test('what went wrong is not said of a turn that Claude goes on with', () {
+    turn.add({'type': 'result', 'subtype': 'error_max_turns'});
+    expect(replies(), hasLength(1));
+    turn
+      ..add({'type': 'system', 'subtype': 'init'})
+      ..add(_assistant([_text('It is done.')], uuid: 'a1'))
+      ..add({'type': 'result', 'subtype': 'success'});
+    expect(replies(), [(EntryKind.assistant, 'It is done.')]);
+  });
+
   test('messages that stop before a result end the turn badly', () {
     turn
       ..add(_start('text'))

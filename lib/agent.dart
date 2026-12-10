@@ -51,9 +51,8 @@ class Agent extends ChangeNotifier {
   /// The Claude Code of each session that has one, by the session's id.
   final _open = <String, _ClaudeCode>{};
 
-  /// The ids of the sessions whose Claude Code was told to stop and has not
-  /// said that it has.
-  final _closing = <String>{};
+  /// How many Claude Codes have been asked for, which numbers them.
+  var _codes = 0;
 
   Timer? _idleTimer;
 
@@ -100,10 +99,18 @@ class Agent extends ChangeNotifier {
   /// Has the Claude Code of the session with [id] stopped, if it has one:
   /// at once when [now], and otherwise when it has written what it is
   /// writing.
+  ///
+  /// What it says from then on is not heard: it is no longer in [_open],
+  /// and the session may get another before it has stopped.
   void _close(String id, {bool now = false}) {
-    if (_open.remove(id) == null) return;
-    _closing.add(id);
-    _sidecar?.send({'type': 'close', 'session': id, if (now) 'now': true});
+    final code = _open.remove(id);
+    if (code == null) return;
+    _sidecar?.send({
+      'type': 'close',
+      'session': id,
+      'code': code.id,
+      if (now) 'now': true,
+    });
   }
 
   Sidecar? _sidecar;
@@ -211,13 +218,14 @@ class Agent extends ChangeNotifier {
   void interrupt(String? path) {
     final turn = _turns[path];
     if (turn == null) return;
+    if (turn.running) turn.interrupt();
     final id = turn.session.id;
-    if (turn.running) {
-      turn.interrupt();
-      _sidecar?.send({'type': 'interrupt', 'session': id});
-    }
-    for (final task in backgroundTasksIn(path)) {
-      _sidecar?.send({'type': 'stopTask', 'session': id, 'task': task.id});
+    final code = _open[id];
+    if (code == null) return;
+    final to = {'session': id, 'code': code.id};
+    if (turn.running) _sidecar?.send({'type': 'interrupt', ...to});
+    for (final task in code.tasks) {
+      _sidecar?.send({'type': 'stopTask', ...to, 'task': task.id});
     }
   }
 
@@ -305,7 +313,8 @@ class Agent extends ChangeNotifier {
     } else {
       // A rewind is what a Claude Code is started with.
       if (resumeAt != null) _close(session.id, now: true);
-      (_open[session.id] ??= _ClaudeCode(session.path)).idleSince = null;
+      final code = _open[session.id] ??= _ClaudeCode(++_codes, session.path);
+      code.idleSince = null;
       sidecar.send({
         'type': 'send',
         'prompt': turn.id,
@@ -317,6 +326,7 @@ class Agent extends ChangeNotifier {
           ],
         'cwd': session.projectDir,
         'session': session.id,
+        'code': code.id,
         if (fresh) 'fresh': true,
         'resumeAt': ?resumeAt,
       });
@@ -365,7 +375,6 @@ class Agent extends ChangeNotifier {
     _commandsAsked.clear();
     _usageAsked.clear();
     _open.clear();
-    _closing.clear();
     _idleTimer?.cancel();
     _idleTimer = null;
   }
@@ -380,12 +389,21 @@ class Agent extends ChangeNotifier {
   }
 
   void _handle(Map<String, dynamic> message) {
+    final session = message['session'];
+    final code = _open[session];
+    if (_ofClaudeCode.contains(message['type']) &&
+        message['code'] != code?.id) {
+      // It is of a Claude Code that was told to stop, and the session may
+      // have another by now. Nobody is there to answer what it asks.
+      final request = message['request'];
+      if (message['type'] == 'ask' && request != null) {
+        _deny(request, 'This Claude Code was told to stop.');
+      }
+      return;
+    }
     // What a Claude Code says is of the prompt that was sent last in its
     // session, or follows from it.
-    final session = message['session'];
-    final turn = _turns.values
-        .where((turn) => turn.session.id == session)
-        .firstOrNull;
+    final turn = _turns[code?.path];
     switch (message['type']) {
       case 'ready':
         _problem = null;
@@ -405,7 +423,7 @@ class Agent extends ChangeNotifier {
         if (sdkMessage is! Map<String, dynamic>) return;
         if (sdkMessage['type'] == 'system' &&
             sdkMessage['subtype'] == 'background_tasks_changed') {
-          return _tasksChanged(_open[session], sdkMessage['tasks']);
+          return _tasksChanged(code, sdkMessage['tasks']);
         }
         if (turn == null) return;
         // The suggestion comes after Claude has finished. One that comes
@@ -462,17 +480,32 @@ class Agent extends ChangeNotifier {
         _settings[turn.session.path] = settings;
         if (turn.applySettings(settings)) _notifyNow();
       case 'error':
-        turn?.end('${message['message']}');
+        _end(turn, '${message['message']}');
         _notifyNow();
       case 'closed':
-        // One that was told to stop. The session may have another by now,
-        // which a prompt that was sent since has had started.
-        if (session is! String || _closing.remove(session)) return;
-        _open.remove(session);
         // It stopped by itself, and whatever it was doing with it.
-        turn?.end();
+        _open.remove(session);
+        _end(turn);
         _notifyNow();
     }
+  }
+
+  /// The kinds of message that are of one Claude Code, and say which.
+  static const _ofClaudeCode = {
+    'message',
+    'ask',
+    'settings',
+    'error',
+    'closed',
+  };
+
+  /// Ends [turn], if Claude is at work on it, because its Claude Code broke
+  /// or stopped, with [failure] as the reason if one is known.
+  void _end(LiveTurn? turn, [String? failure]) {
+    if (turn == null || !turn.running) return;
+    turn.end(failure);
+    // What Claude did before then is in the context.
+    loadUsage(turn.session);
   }
 
   /// Takes the list of what [code] has running in the background, which
@@ -529,7 +562,11 @@ class Agent extends ChangeNotifier {
 
 /// The Claude Code of a session, which the sidecar keeps.
 class _ClaudeCode {
-  _ClaudeCode(this.path);
+  _ClaudeCode(this.id, this.path);
+
+  /// What the sidecar is told of it by, and says of it by. The Claude Code
+  /// that a session gets after this one has another.
+  final int id;
 
   /// The path of its session.
   final String path;
