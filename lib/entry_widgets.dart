@@ -110,9 +110,10 @@ class EntryView extends StatelessWidget {
         return _Collapsible(
           icon: Icons.psychology_outlined,
           label: 'Thinking',
-          summary: open ? '' : entry.text.replaceAll('\n', ' '),
-          open: open,
-          onTap: onToggle,
+          summary: '',
+          // Thinking is always shown in full.
+          open: true,
+          onTap: null,
           child: Text(
             entry.text,
             style: TextStyle(
@@ -500,7 +501,8 @@ class _MessageImage extends StatelessWidget {
   }
 }
 
-/// A one-line header that opens to show [child] underneath.
+/// A one-line header that opens to show [child] underneath. One that has no
+/// [onTap] cannot be opened or closed, and has no arrow.
 class _Collapsible extends StatelessWidget {
   const _Collapsible({
     required this.icon,
@@ -537,13 +539,15 @@ class _Collapsible extends StatelessWidget {
         color: colors.onSurfaceVariant,
       ),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(6),
-          child: Padding(
+    // A click anywhere on it opens or closes it, on what it shows when open
+    // as much as on its header.
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
             padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
             child: Row(
               children: [
@@ -582,13 +586,13 @@ class _Collapsible extends StatelessWidget {
               ],
             ),
           ),
-        ),
-        if (open || footer != null)
-          Padding(
-            padding: const EdgeInsets.only(left: 28, top: 4, bottom: 8),
-            child: open ? child : footer,
-          ),
-      ],
+          if (open || footer != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 28, top: 4, bottom: 8),
+              child: open ? child : footer,
+            ),
+        ],
+      ),
     );
   }
 }

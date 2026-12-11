@@ -527,11 +527,7 @@ class _HomePageState extends State<HomePage> {
         case EntryRow():
           entry = row.entry;
       }
-      final folds = const {
-        EntryKind.thinking,
-        EntryKind.tool,
-        EntryKind.note,
-      }.contains(entry.kind);
+      final folds = const {EntryKind.tool, EntryKind.note}.contains(entry.kind);
       if (folds && !_controller.isOpen(entry)) {
         return ((entry.kind, 'folded'), 1);
       }
