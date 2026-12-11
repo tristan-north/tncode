@@ -128,6 +128,9 @@ if (!claude) {
 const baseOptions = {
   pathToClaudeCodeExecutable: claude,
   systemPrompt: { type: 'preset', preset: 'claude_code' },
+  // Without this, Claude's thinking comes with no text and there is nothing
+  // to show of it.
+  thinking: { type: 'adaptive', display: 'summarized' },
   stderr: (data) => process.stderr.write(data),
 };
 
