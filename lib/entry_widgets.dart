@@ -9,8 +9,7 @@ import 'conversation.dart';
 import 'sessions.dart';
 import 'theme.dart';
 
-/// The line above a prompt and its reply: the title of their session and
-/// when the prompt was sent.
+/// The line above a prompt and its reply: when the prompt was sent.
 class ExchangeHeading extends StatelessWidget {
   const ExchangeHeading(this.exchange, {super.key});
 
@@ -19,34 +18,15 @@ class ExchangeHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final session = exchange.session;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  session.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                _relativeTime(exchange.time),
-                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
-              ),
-            ],
-          ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: Text(
+          _relativeTime(exchange.time),
+          style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
         ),
-      ],
+      ),
     );
   }
 }

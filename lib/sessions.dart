@@ -563,7 +563,7 @@ class _Parsed {
   /// that of [session]. Null when the transcript has to be read again.
   _Parsed? grown(SessionInfo session, _Added added) {
     // The exchanges that nothing was added to stay the same objects, unless
-    // the title has changed, which each shows above its prompt.
+    // the title has changed, which each carries with its session.
     final all = session.title == info.title
         ? List.of(this.all)
         : [
