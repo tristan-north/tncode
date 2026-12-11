@@ -420,7 +420,7 @@ void main() {
   });
 
   test('a row keeps its key from when Claude starts to write it, and the '
-      'row of the wave comes under the turn', () async {
+      'row of the indicator comes under the turn', () async {
     _FakeSidecar? sidecar;
     final agent = Agent(
       start: ({required onMessage, required onExit}) async =>
@@ -459,7 +459,7 @@ void main() {
     expect(controller.rows[controller.rows.length - 2], isA<EntryRow>());
     final before = keys();
 
-    // The rows of what is being written come above the wave.
+    // The rows of what is being written come above the indicator.
     write_('thinking', 'Hmm');
     await Future<void>.delayed(const Duration(milliseconds: 120));
     expect(texts().last, 'Hmm');
@@ -505,7 +505,7 @@ void main() {
     expect(controller.rows.whereType<WorkingRow>(), hasLength(1));
     expect(controller.rows.last, isA<WorkingRow>());
 
-    // A search leaves the wave with the rows of its exchange that match.
+    // A search leaves the indicator with the rows of its exchange that match.
     controller.query = 'three';
     expect(texts(), ['three']);
     expect(controller.rows.last, isA<WorkingRow>());

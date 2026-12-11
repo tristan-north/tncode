@@ -566,7 +566,7 @@ class _HomePageState extends State<HomePage> {
         },
       );
       // The list would hand a row what the row before it at its place had
-      // kept, were they not told apart: a row that came above the wave
+      // kept, were they not told apart: a row that came above the indicator
       // would not be new to it.
       final gap = heading && i > 0 ? 22.0 : 0.0;
       return Center(

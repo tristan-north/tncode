@@ -2,9 +2,19 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
-/// Shows that Claude is at work: a luminous horizontal wave spanning two thirds
-/// of the conversation box, with the name and effort of the model set inline
-/// along the same line.
+import 'tile_puzzle.dart';
+
+/// Tells the time for every indicator. The indicator moves to a new row of
+/// the list each time Claude says or does something more, and is made anew
+/// there: a puzzle that started over each time would be seen to jump.
+final _clock = Stopwatch()..start();
+
+/// The puzzle of every indicator.
+final _puzzle = PuzzleLoop();
+
+/// Shows that Claude is at work: a small puzzle of sliding tiles that is
+/// shuffled and solved over and over, with the name of the model at its left
+/// and the effort at its right.
 class WorkingIndicator extends StatefulWidget {
   const WorkingIndicator({super.key, this.model, this.effort});
 
@@ -14,20 +24,20 @@ class WorkingIndicator extends StatefulWidget {
   /// The effort level applied to the current turn, such as `medium` or `high`.
   final String? effort;
 
+  /// The width and height of the puzzle.
+  static const puzzleSize = 22.0;
+
   @override
   State<WorkingIndicator> createState() => _WorkingIndicatorState();
 }
 
 class _WorkingIndicatorState extends State<WorkingIndicator>
     with SingleTickerProviderStateMixin {
-  /// Repaints the wave on every frame. The phase comes from [_clock].
+  /// Repaints the puzzle on every frame. What it shows comes from [_clock].
   late final _frames = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 1),
   )..repeat();
-
-  /// The label and the room around it, which the wave leaves a gap for.
-  final _labelKey = GlobalKey();
 
   @override
   void dispose() {
@@ -43,84 +53,124 @@ class _WorkingIndicatorState extends State<WorkingIndicator>
         : formatModelName(widget.model!);
     final effort = widget.effort?.trim() ?? '';
     final effortLabel = effort.isEmpty ? null : effort;
-    final hasLabel = modelName != null || effortLabel != null;
-    final strong = TextStyle(
-      color: colors.tertiary.withValues(alpha: 0.88),
-      fontWeight: FontWeight.w500,
-    );
 
-    final wave = Positioned.fill(
-      child: CustomPaint(
-        painter: _WorkingIndicatorPainter(
-          frames: _frames,
-          color: colors.tertiary,
-          label: hasLabel ? _labelKey : null,
-        ),
-      ),
+    // A side of the puzzle: the text there, if there is any, set against
+    // the puzzle. Its label is not part of the conversation's text.
+    Widget side(String? text, Alignment alignment) => Expanded(
+      child: text == null
+          ? const SizedBox()
+          : Align(
+              alignment: alignment,
+              child: SelectionContainer.disabled(
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colors.tertiary.withValues(alpha: 0.88),
+                    fontWeight: FontWeight.w500,
+                    fontSize: 11.5,
+                    height: 1.2,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+              ),
+            ),
     );
 
     return Padding(
-      padding: const EdgeInsets.only(top: 6, bottom: 2),
-      child: FractionallySizedBox(
-        widthFactor: 2 / 3,
-        child: SizedBox(
-          height: 18,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              wave,
-              if (hasLabel)
-                // The label is in the middle and takes at most 65% of the
-                // width, which leaves room for the wave at both its sides.
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Spacer(flex: 7),
-                    Flexible(
-                      flex: 26,
-                      child: Padding(
-                        key: _labelKey,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        // Its label is not part of the conversation's text.
-                        child: SelectionContainer.disabled(
-                          child: Text.rich(
-                            TextSpan(
-                              children: [
-                                if (modelName != null)
-                                  TextSpan(text: modelName, style: strong),
-                                if (modelName != null && effortLabel != null)
-                                  TextSpan(
-                                    text: '  ·  ',
-                                    style: TextStyle(
-                                      color: colors.onSurfaceVariant.withValues(
-                                        alpha: 0.6,
-                                      ),
-                                    ),
-                                  ),
-                                if (effortLabel != null)
-                                  TextSpan(text: effortLabel, style: strong),
-                              ],
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              height: 1.2,
-                              letterSpacing: 0.2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const Spacer(flex: 7),
-                  ],
+      padding: const EdgeInsets.only(top: 8, bottom: 2),
+      // The puzzle is in the middle whatever the lengths of the two texts.
+      child: Row(
+        children: [
+          side(modelName, Alignment.centerRight),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 11),
+            child: RepaintBoundary(
+              child: CustomPaint(
+                size: const Size.square(WorkingIndicator.puzzleSize),
+                painter: _PuzzlePainter(
+                  frames: _frames,
+                  from: colors.tertiary,
+                  to: colors.primary,
                 ),
-            ],
+              ),
+            ),
           ),
-        ),
+          side(effortLabel, Alignment.centerLeft),
+        ],
       ),
     );
   }
+}
+
+/// Paints the puzzle as it is now. Each tile has the colour of the slot it
+/// belongs in, and the colours run from [from] at the top left to [to] at
+/// the bottom right: solved, the tiles make one even run of colour, and
+/// shuffled they do not. The colours are kept soft, and a tile that is out
+/// of place is dimmer still.
+class _PuzzlePainter extends CustomPainter {
+  _PuzzlePainter({
+    required Listenable frames,
+    required this.from,
+    required this.to,
+  }) : super(repaint: frames);
+
+  final Color from, to;
+
+  /// The room between two tiles, as a part of the width of the puzzle.
+  static const _gap = 0.07;
+
+  static const _white = Color(0xFFFFFFFF);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final (step, through) = _puzzle.at(_clock.elapsed);
+    final gap = size.width * _gap;
+    final cell = (size.width - 2 * gap) / 3;
+    Offset place(int slot) =>
+        Offset((slot % 3) * (cell + gap), (slot ~/ 3) * (cell + gap));
+
+    final slide = switch (step.phase) {
+      PuzzlePhase.solve => Curves.easeInOutCubic.transform(through),
+      _ => Curves.easeInOut.transform(through),
+    };
+    // When it is solved a light runs over it once, from the top left to
+    // the bottom right, and each tile swells a little as it is passed.
+    final light = step.phase == PuzzlePhase.solved
+        ? -0.35 + 1.7 * min(through / 0.55, 1.0)
+        : null;
+
+    for (final (slot, tile) in step.board.indexed) {
+      if (tile == 0) continue;
+      final home = tile - 1;
+      var at = place(slot);
+      var placed = slot == home ? 1.0 : 0.0;
+      if (slot == step.from) {
+        at = Offset.lerp(at, place(step.to), slide)!;
+        placed = step.to == home ? slide : placed * (1 - slide);
+      }
+
+      var color = Color.lerp(from, to, (home % 3 + home ~/ 3) / 3)!;
+      var swell = 0.0;
+      if (light != null) {
+        final away = (slot % 3 + slot ~/ 3) / 4 - light;
+        final lit = exp(-away * away / (2 * 0.16 * 0.16));
+        color = Color.lerp(color, _white, 0.3 * lit)!;
+        swell = 0.09 * cell * lit;
+      }
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          (at & Size.square(cell)).inflate(swell),
+          Radius.circular(cell * 0.24),
+        ),
+        Paint()..color = color.withValues(alpha: 0.28 + 0.4 * placed),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PuzzlePainter old) => from != old.from || to != old.to;
 }
 
 /// Turns a Claude model id such as `claude-opus-5-5` or
@@ -161,189 +211,4 @@ String formatModelName(String model) {
 
   final name = formatted ?? model.trim();
   return contextTag == null ? name : '$name ($contextTag)';
-}
-
-/// Tells the time for every indicator. The indicator moves to a new row of
-/// the list each time Claude says or does something more, and is made anew
-/// there: a wave that started over each time would be seen to jump.
-final _clock = Stopwatch()..start();
-
-class _WorkingIndicatorPainter extends CustomPainter {
-  _WorkingIndicatorPainter({
-    required Listenable frames,
-    required this.color,
-    this.label,
-  }) : super(repaint: frames);
-
-  final Color color;
-
-  /// The label in the middle of the wave, if there is one. It has been laid
-  /// out by the time the wave is painted, so how wide it is can be asked.
-  final GlobalKey? label;
-
-  /// One full seamless cycle of the harmonic wave and its gliding highlight.
-  static const _period = Duration(milliseconds: 7000);
-
-  /// Samples along the width of the wave.
-  static const _samples = 72;
-
-  /// Stops used to build the smooth horizontal shimmer gradient.
-  static const _gradientStops = 12;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.width <= 0 || size.height <= 0) return;
-    final box = label?.currentContext?.findRenderObject();
-    final gap = box is RenderBox && box.hasSize
-        ? min(box.size.width, size.width)
-        : 0.0;
-    if (gap == 0) {
-      _paintArm(canvas, size, 0, size.width);
-    } else {
-      // One wave runs under the label, and is drawn at each side of it.
-      final arm = (size.width - gap) / 2;
-      _paintArm(canvas, size, 0, arm);
-      _paintArm(canvas, size, size.width - arm, size.width);
-    }
-  }
-
-  /// Paints the wave from [left] to [right] of the whole, which is [whole]
-  /// in size. The wave is flat at both ends of what is painted, and is
-  /// otherwise as it would be there were the whole painted at once.
-  void _paintArm(Canvas canvas, Size whole, double left, double right) {
-    if (right <= left) return;
-    final size = Size(right - left, whole.height);
-    final from = left / whole.width;
-    final to = right / whole.width;
-    canvas.save();
-    canvas.translate(left, 0);
-
-    final phase =
-        (_clock.elapsedMicroseconds % _period.inMicroseconds) /
-        _period.inMicroseconds;
-    final midY = size.height / 2;
-    final bounds = Offset.zero & size;
-    final clear = color.withValues(alpha: 0);
-    final hot = Color.lerp(color, const Color(0xFFFFFFFF), 0.55)!;
-
-    // A faint horizontal axis that anchors the wave and fades to both ends.
-    canvas.drawLine(
-      Offset(0, midY),
-      Offset(size.width, midY),
-      Paint()
-        ..strokeWidth = 1.0
-        ..shader = LinearGradient(
-          colors: [clear, color.withValues(alpha: 0.14), clear],
-          stops: const [0.0, 0.5, 1.0],
-        ).createShader(bounds),
-    );
-
-    // Two interwoven low-amplitude waves, smoothly tapered to flat at both
-    // ends of this segment while sharing continuous global wave phase.
-    final primary = Path();
-    final echo = Path();
-    final maxAmp = size.height * 0.26;
-    final echoAmp = size.height * 0.19;
-    final breath = 0.72 + 0.28 * sin(2 * pi * phase);
-
-    for (var i = 0; i <= _samples; i++) {
-      final u = i / _samples;
-      final t = from + (to - from) * u;
-      final x = u * size.width;
-      final s = sin(pi * u);
-      final envelope = s * s;
-
-      final y1 =
-          midY +
-          envelope *
-              maxAmp *
-              (0.68 * sin(2 * pi * (2.6 * t - 2.0 * phase)) +
-                  0.32 * sin(2 * pi * (4.0 * t + 1.0 * phase)));
-      final y2 =
-          midY +
-          envelope *
-              echoAmp *
-              breath *
-              sin(2 * pi * (3.0 * t + 1.0 * phase + 0.35));
-
-      if (i == 0) {
-        primary.moveTo(x, y1);
-        echo.moveTo(x, y2);
-      } else {
-        primary.lineTo(x, y1);
-        echo.lineTo(x, y2);
-      }
-    }
-
-    // The luminous crest glides smoothly back and forth across the full 0..1
-    // indicator span.
-    final crest = 0.5 + 0.36 * sin(2 * pi * phase);
-
-    Shader shimmerShader({
-      required double baseAlpha,
-      required double peakAlpha,
-    }) {
-      final colors = <Color>[];
-      final stops = <double>[];
-      for (var i = 0; i <= _gradientStops; i++) {
-        final u = i / _gradientStops;
-        final t = from + (to - from) * u;
-        final edge = pow(sin(pi * u), 0.75).toDouble();
-        final dist = t - crest;
-        final highlight = exp(-(dist * dist) / (2 * 0.14 * 0.14));
-        final tone = Color.lerp(color, hot, highlight)!;
-        final alpha = edge * (baseAlpha + (peakAlpha - baseAlpha) * highlight);
-        colors.add(tone.withValues(alpha: alpha));
-        stops.add(u);
-      }
-      return LinearGradient(colors: colors, stops: stops).createShader(bounds);
-    }
-
-    // Soft echo strand behind the primary filament.
-    canvas.drawPath(
-      echo,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.2
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round
-        ..shader = LinearGradient(
-          colors: [
-            clear,
-            color.withValues(alpha: 0.34),
-            color.withValues(alpha: 0.34),
-            clear,
-          ],
-          stops: const [0.0, 0.25, 0.75, 1.0],
-        ).createShader(bounds),
-    );
-
-    // Subtle diffused glow beneath the primary wave.
-    canvas.drawPath(
-      primary,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 5.0
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.0)
-        ..shader = shimmerShader(baseAlpha: 0.12, peakAlpha: 0.30),
-    );
-
-    // Crisp primary luminous filament.
-    canvas.drawPath(
-      primary,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round
-        ..shader = shimmerShader(baseAlpha: 0.48, peakAlpha: 0.96),
-    );
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_WorkingIndicatorPainter old) =>
-      color != old.color || label != old.label;
 }

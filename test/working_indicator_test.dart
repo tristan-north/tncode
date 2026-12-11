@@ -4,97 +4,68 @@ import 'package:tncode/theme.dart';
 import 'package:tncode/working_indicator.dart';
 
 void main() {
-  testWidgets(
-    'animates across two thirds of its box with inline model and effort',
-    (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: appTheme,
-          home: const Scaffold(
-            body: SizedBox(
-              width: 600,
-              child: WorkingIndicator(
-                model: 'claude-opus-5-5',
-                effort: 'medium',
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pump(const Duration(seconds: 5));
-      expect(tester.hasRunningAnimations, isTrue);
-
-      final wave = find.descendant(
-        of: find.byType(WorkingIndicator),
-        matching: find.byType(CustomPaint),
-      );
-      expect(wave, findsOneWidget);
-      expect(tester.getSize(wave).width, closeTo(400, 0.01));
-      expect(tester.getCenter(wave).dx, closeTo(300, 0.01));
-
-      // The label is in the middle of the wave, on its line.
-      final label = find.text('Opus 5.5  ·  medium');
-      expect(label, findsOneWidget);
-      final waveBox = tester.getRect(wave);
-      final labelBox = tester.getRect(label);
-      expect(labelBox.center.dx, closeTo(300, 0.01));
-      expect(labelBox.center.dy, closeTo(waveBox.center.dy, 1.5));
-      expect(labelBox.left, greaterThan(waveBox.left));
-      expect(labelBox.right, lessThan(waveBox.right));
-
-      // The wave is painted at each side of the label.
-      await expectLater(
-        wave,
-        paints
-          ..line()
-          ..path()
-          ..path()
-          ..path()
-          ..line()
-          ..path()
-          ..path()
-          ..path(),
-      );
-
-      // Nothing is left running when it is taken away.
-      await tester.pumpWidget(
-        MaterialApp(theme: appTheme, home: const Scaffold()),
-      );
-      expect(tester.hasRunningAnimations, isFalse);
-    },
+  Widget app([Widget? indicator]) => MaterialApp(
+    theme: appTheme,
+    home: Scaffold(body: SizedBox(width: 600, child: indicator)),
   );
+
+  final puzzle = find.descendant(
+    of: find.byType(WorkingIndicator),
+    matching: find.byType(CustomPaint),
+  );
+
+  testWidgets('shows a puzzle that moves between the model and the effort', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      app(const WorkingIndicator(model: 'claude-opus-5-5', effort: 'medium')),
+    );
+    await tester.pump(const Duration(seconds: 5));
+    expect(tester.hasRunningAnimations, isTrue);
+
+    // The puzzle is in the middle, with its eight tiles.
+    expect(tester.getCenter(puzzle).dx, closeTo(300, 0.01));
+    expect(
+      tester.getSize(puzzle),
+      const Size.square(WorkingIndicator.puzzleSize),
+    );
+    var tiles = paints;
+    for (var i = 0; i < 8; i++) {
+      tiles = tiles..rrect();
+    }
+    expect(puzzle, tiles);
+
+    // The model is against its left and the effort against its right, on
+    // its line.
+    final box = tester.getRect(puzzle);
+    final model = tester.getRect(find.text('Opus 5.5'));
+    final effort = tester.getRect(find.text('medium'));
+    expect(box.left - model.right, closeTo(11, 0.01));
+    expect(effort.left - box.right, closeTo(11, 0.01));
+    expect(model.center.dy, closeTo(box.center.dy, 1.5));
+    expect(effort.center.dy, closeTo(box.center.dy, 1.5));
+
+    // Nothing is left running when it is taken away.
+    await tester.pumpWidget(app());
+    expect(tester.hasRunningAnimations, isFalse);
+  });
 
   testWidgets('handles missing effort or missing model gracefully', (
     tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        theme: appTheme,
-        home: const Scaffold(
-          body: SizedBox(
-            width: 600,
-            child: WorkingIndicator(model: 'claude-fable-5-2'),
-          ),
-        ),
-      ),
+      app(const WorkingIndicator(model: 'claude-fable-5-2')),
     );
     expect(find.text('Fable 5.2'), findsOneWidget);
+    expect(tester.getCenter(puzzle).dx, closeTo(300, 0.01));
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: appTheme,
-        home: const Scaffold(
-          body: SizedBox(width: 600, child: WorkingIndicator()),
-        ),
-      ),
-    );
+    await tester.pumpWidget(app(const WorkingIndicator(effort: 'high')));
+    expect(find.text('high'), findsOneWidget);
+    expect(tester.getCenter(puzzle).dx, closeTo(300, 0.01));
+
+    await tester.pumpWidget(app(const WorkingIndicator()));
     expect(find.byType(Text), findsNothing);
-    final wave = find.descendant(
-      of: find.byType(WorkingIndicator),
-      matching: find.byType(CustomPaint),
-    );
-    expect(wave, findsOneWidget);
-    expect(tester.getSize(wave).width, closeTo(400, 0.01));
+    expect(tester.getCenter(puzzle).dx, closeTo(300, 0.01));
   });
 
   test('formats Claude model ids cleanly', () {
