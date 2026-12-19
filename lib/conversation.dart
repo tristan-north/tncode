@@ -137,6 +137,36 @@ class ConversationBuilder {
   List<Entry> _target(Map<String, dynamic> json) =>
       _tools[json['parent_tool_use_id']]?.children ?? entries;
 
+  /// Adds a message of either side, or the output of a command.
+  void add(Map<String, dynamic> json) {
+    if (json['type'] == 'assistant') {
+      addAssistant(json);
+    } else if (isCommandOutput(json)) {
+      addCommandOutput(json);
+    } else {
+      addUser(json);
+    }
+  }
+
+  /// Adds what a slash command that Claude Code ran itself said, such as
+  /// the findings of /code-review or the model that /model set. The Agent
+  /// SDK sends it as a message of Claude's with one block of text and the
+  /// same id, so it is shown as that message is, and has its entry's id.
+  void addCommandOutput(Map<String, dynamic> json) {
+    final content = json['content'];
+    if (content is! String) return;
+    final text = _commandOutput(content.replaceAll(_reminder, ''));
+    if (text.isEmpty) return;
+    _target(json).add(
+      Entry(
+        EntryKind.assistant,
+        text,
+        id: _id(json, 0),
+        time: messageTime(json),
+      ),
+    );
+  }
+
   /// Adds a message of Claude's: its text, thinking and tool calls.
   void addAssistant(Map<String, dynamic> json) {
     if (isNoteToClaude(json)) return;
@@ -237,6 +267,12 @@ class ConversationBuilder {
 /// `isSynthetic`.
 bool isNoteToClaude(Map<String, dynamic> json) =>
     json['isMeta'] == true || json['isSynthetic'] == true;
+
+/// Whether the line [json] of a transcript holds what a slash command that
+/// Claude Code ran itself said, such as /code-review or /model. A
+/// transcript keeps that in a line of its own, not in a message.
+bool isCommandOutput(Map<String, dynamic> json) =>
+    json['type'] == 'system' && json['subtype'] == 'local_command';
 
 /// The prompt that the message [json] of the user's side holds, which
 /// starts an exchange: its text, and how many images came with it. Null for
@@ -373,10 +409,7 @@ const _interruptions = {
       text.startsWith('<local-command-stderr>') ||
       text.startsWith('<bash-stdout>') ||
       text.startsWith('<bash-stderr>')) {
-    final output = text
-        .replaceAll(RegExp(r'</?(local-command|bash)-std(out|err)>'), '')
-        .replaceAll(_ansi, '')
-        .trim();
+    final output = _commandOutput(text);
     return output.isEmpty ? null : (EntryKind.output, output);
   }
 
@@ -393,6 +426,12 @@ const _interruptions = {
 
   return (EntryKind.user, text);
 }
+
+/// The output of a command, out of the tags that it is stored in.
+String _commandOutput(String text) => text
+    .replaceAll(RegExp(r'</?(local-command|bash)-std(out|err)>'), '')
+    .replaceAll(_ansi, '')
+    .trim();
 
 /// The image of a block that [_userParts] gave. Null when its file cannot
 /// be read.

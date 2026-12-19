@@ -317,12 +317,16 @@ class Exchange {
 
   DateTime get time => prompt.time ?? session.lastActivity;
 
-  /// A slash command or shell escape that Claude said nothing to, such as
-  /// `/clear`.
+  /// A slash command or shell escape that nothing answered, such as
+  /// `/clear`. One whose output is shown, such as `/model`, is answered.
   bool get isBareCommand =>
-      _isCommandText(prompt.text) &&
-      !replies.any((e) => e.kind == EntryKind.assistant);
+      _isCommandText(prompt.text) && !replies.any(_answers);
 }
+
+/// Whether [entry] answers a prompt, so that a command that it follows is
+/// not bare: something Claude said, or the output of the command.
+bool _answers(Entry entry) =>
+    entry.kind == EntryKind.assistant || entry.kind == EntryKind.output;
 
 /// Whether [text] is a slash command or a shell escape.
 bool _isCommandText(String text) =>
@@ -384,7 +388,8 @@ int _wholeEnd(Uint8List bytes, int from) {
 /// Whether a line is a message that the conversation shows.
 bool _isShown(Map<String, dynamic> json) {
   final type = json['type'];
-  return (type == 'user' || type == 'assistant') && !isNoteToClaude(json);
+  return (type == 'user' || type == 'assistant' || isCommandOutput(json)) &&
+      !isNoteToClaude(json);
 }
 
 /// What reading the end of a transcript gave: the exchanges of the part
@@ -429,11 +434,7 @@ _Read _read(SessionInfo session, int count, [_Sought? rewind]) {
       reader.read(wanted);
       final conversation = ConversationBuilder();
       for (final json in reader.messages.reversed) {
-        if (json['type'] == 'user') {
-          conversation.addUser(json);
-        } else {
-          conversation.addAssistant(json);
-        }
+        conversation.add(json);
       }
       final exchanges = <Exchange>[];
       for (final entry in conversation.entries) {
@@ -511,11 +512,7 @@ _Added? _added(String path, _Mark mark, String? lastId, List<String> pending) {
     if (json['parentUuid'] != lastId) return null;
     lastId = id;
     if (!shown) continue;
-    if (json['type'] == 'user') {
-      builder.addUser(json);
-    } else {
-      builder.addAssistant(json);
-    }
+    builder.add(json);
   }
   return (
     mark: _markAt(bytes, mark.offset - start, mark.offset - start + end),
@@ -861,23 +858,24 @@ List<RewindPoint> _rewindPoints(String path, [_Sought? rewind]) {
   final points = <RewindPoint>[];
   // Whether Claude said anything to the last of the points.
   var answered = true;
-  // A slash command or shell escape that Claude said nothing to is not
-  // shown on the page, and is not offered either.
+  // A slash command or shell escape that nothing answered is not shown on
+  // the page, and is not offered either.
   void dropBareCommand() {
     if (answered || points.isEmpty) return;
     if (_isCommandText(points.last.text)) points.removeLast();
   }
 
   for (final json in reader.messages.reversed) {
-    if (json['type'] == 'assistant') {
-      final message = ConversationBuilder()..addAssistant(json);
-      answered |= message.entries.any((e) => e.kind == EntryKind.assistant);
-      continue;
-    }
     final id = json['uuid'];
     final parent = json['parentUuid'];
-    final prompt = promptOf(json);
-    if (prompt == null || id is! String) continue;
+    final prompt = json['type'] == 'user' ? promptOf(json) : null;
+    if (prompt == null || id is! String) {
+      if (!answered) {
+        final message = ConversationBuilder()..add(json);
+        answered = message.entries.any(_answers);
+      }
+      continue;
+    }
     dropBareCommand();
     answered = false;
     points.add(
@@ -980,7 +978,8 @@ const _userLine = 1,
     _assistantLine = 2,
     _titleLine = 4,
     _cwdLine = 8,
-    _chainLine = 16;
+    _chainLine = 16,
+    _commandOutputLine = 32;
 final _markers = {
   // Every line of a conversation's chain has this, whatever its type.
   ascii.encode('"parentUuid":'): _chainLine,
@@ -989,6 +988,7 @@ final _markers = {
   ascii.encode('"type":"ai-title"'): _titleLine,
   ascii.encode('"type":"custom-title"'): _titleLine,
   ascii.encode('"cwd":"'): _cwdLine,
+  ascii.encode('"subtype":"local_command"'): _commandOutputLine,
 };
 
 /// One line of a transcript that holds at least one of the [_markers].
@@ -1027,7 +1027,10 @@ int _markerAt(Uint8List bytes, int at) {
   // Nearly every quote in a transcript fails this first test.
   if (at + 1 >= bytes.length) return 0;
   final next = bytes[at + 1];
-  if (next != 0x74 /* t */ && next != 0x63 /* c */ && next != 0x70 /* p */ ) {
+  if (next != 0x74 /* t */ &&
+      next != 0x63 /* c */ &&
+      next != 0x70 /* p */ &&
+      next != 0x73 /* s */ ) {
     return 0;
   }
   marker:
@@ -1151,7 +1154,8 @@ class _Scan {
 
     // The last message is found from the end.
     for (final line in lines.reversed) {
-      if (line.kinds & (_userLine | _assistantLine) == 0) continue;
+      const message = _userLine | _assistantLine | _commandOutputLine;
+      if (line.kinds & message == 0) continue;
       final json = _decodeLine(bytes, line);
       if (json == null || !_isOwnMessage(json)) continue;
       final time = messageTime(json);

@@ -153,6 +153,21 @@ void main() {
       expect(store.sessions.first.lastActivity.toUtc(), last);
     });
 
+    test('counts what a command said as the last message', () async {
+      final last = DateTime.utc(2027, 1, 1);
+      write('s', [
+        _user('/code-review'),
+        jsonEncode({
+          'type': 'system',
+          'subtype': 'local_command',
+          'content': '<local-command-stdout>Found 8.</local-command-stdout>',
+          'timestamp': last.toIso8601String(),
+        }),
+      ]);
+      final store = await load();
+      expect(store.sessions.single.lastActivity.toUtc(), last);
+    });
+
     test('leaves out a transcript in which nothing was said', () async {
       write('empty', [
         _user('A note to Claude', {'isMeta': true}),
@@ -317,14 +332,52 @@ void main() {
       );
     });
 
-    test('leave out a command that Claude said nothing to', () async {
+    test('leave out a command that nothing answered', () async {
       final exchanges = await exchangesOf([
         _user('<command-name>/clear</command-name>'),
-        _user('<local-command-stdout>Cleared</local-command-stdout>'),
+        _user('<local-command-stdout></local-command-stdout>'),
         _user('Hello'),
+        _user('<command-name>/model</command-name>'),
+        _user('<local-command-stdout>Set</local-command-stdout>'),
         _user('<bash-input>ls</bash-input>'),
       ]);
-      expect([for (final e in exchanges) e.prompt.text], ['Hello']);
+      expect([for (final e in exchanges) e.prompt.text], ['Hello', '/model']);
+    });
+
+    test('show what a command that Claude Code ran said', () async {
+      // /code-review runs in a subagent, and its findings are kept in a
+      // line that is no message.
+      String output(String id, String parent, String text) => jsonEncode({
+        'type': 'system',
+        'subtype': 'local_command',
+        'content': text,
+        'level': 'info',
+        'timestamp': _stamp(),
+        'isMeta': false,
+        ...at(id, parent),
+      });
+      final exchanges = await exchangesOf([
+        _user('<local-command-caveat>Not a request.</local-command-caveat>', {
+          'isMeta': true,
+          ...at('c1', null),
+        }),
+        _user('/code-review the branch', at('u1', 'c1')),
+        output(
+          'o1',
+          'u1',
+          '<local-command-stdout>Found 8.</local-command-stdout>',
+        ),
+        _user('/clear', at('u2', 'o1')),
+        output('o2', 'u2', '<local-command-stdout></local-command-stdout>'),
+      ]);
+      final reply = exchanges.single.replies.single;
+      expect(exchanges.single.prompt.text, '/code-review the branch');
+      // As the Agent SDK sends it while the command runs: a message of
+      // Claude's with the same id.
+      expect(
+        (reply.kind, reply.text, reply.id),
+        (EntryKind.assistant, 'Found 8.', 'o1/0'),
+      );
     });
 
     test('read the size of an attached image from its header', () async {
@@ -475,12 +528,24 @@ void main() {
       write('s', [
         ...rewound(),
         _user('<command-name>/clear</command-name>', at('u5', 'a4')),
+        _user('/model opus', at('u6', 'u5')),
+        jsonEncode({
+          'type': 'system',
+          'subtype': 'local_command',
+          'content': '<local-command-stdout>Set</local-command-stdout>',
+          ...at('o6', 'u6'),
+        }),
+        _user('<command-name>/clear</command-name>', at('u7', 'o6')),
       ]);
       final store = await load();
       final points = await store.rewindPoints(store.sessions.single);
       expect(
         [for (final p in points) (p.id, p.parent, p.text)],
-        [('u1', null, 'One'), ('u4', 's1', 'Four')],
+        [
+          ('u1', null, 'One'),
+          ('u4', 's1', 'Four'),
+          ('u6', 'u5', '/model opus'),
+        ],
       );
       expect(points.first.time, isNotNull);
     });
