@@ -272,7 +272,10 @@ class _HomePageState extends State<HomePage> {
           if (_searching)
             const SingleActivator(LogicalKeyboardKey.escape): _closeSearch,
         },
-        child: Focus(
+        // A scope, so that the keyboard stays inside the shortcuts when a
+        // box lets it go, as a click outside the box does: it goes to the
+        // nearest scope, which would otherwise be the route's, above them.
+        child: FocusScope(
           autofocus: true,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
