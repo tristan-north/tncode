@@ -27,6 +27,7 @@ void main() {
   late List<String> sent;
   late List<Uint8List> sentImages;
   late _FakeRewinder rewinder;
+  late Map<String?, bool> typed;
 
   /// Shows the box.
   Future<void> open(
@@ -43,6 +44,7 @@ void main() {
       );
       addTearDown(agent.dispose);
       sent = [];
+      typed = {};
     }
     await tester.pumpWidget(
       MaterialApp(
@@ -60,6 +62,7 @@ void main() {
                   sentImages = images;
                 },
                 rewinder: rewinder,
+                onTyped: (session, isTyped) => typed[session] = isTyped,
               ),
             ],
           ),
@@ -298,6 +301,17 @@ void main() {
       await open(tester, session: '/sessions/def.jsonl', again: true);
       expect(text(tester), 'For the second');
       expect(find.byType(Image), findsNothing);
+      expect(typed, {'/sessions/abc.jsonl': true, '/sessions/def.jsonl': true});
+
+      await tester.enterText(find.byType(TextField), '');
+      expect(typed['/sessions/def.jsonl'], isFalse);
+      // An image by itself is something in the box.
+      await open(tester, again: true);
+      await tester.enterText(find.byType(TextField), '');
+      expect(typed['/sessions/abc.jsonl'], isTrue);
+      await tester.tap(find.byTooltip('Remove the image'));
+      await tester.pump();
+      expect(typed['/sessions/abc.jsonl'], isFalse);
     });
 
     testWidgets('an image is attached, and sent by itself', (tester) async {

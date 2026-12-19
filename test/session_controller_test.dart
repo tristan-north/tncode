@@ -619,6 +619,43 @@ void main() {
     expect(texts(), ['one', 'ls one', 'Reply to one']);
   });
 
+  test('a new session that something is typed in is kept when another is '
+      'picked, until what is typed is gone', () async {
+    write('a', _exchange('one'));
+    await start();
+    final a = controller.sessions.single;
+    controller.newSession();
+    await nextLoad();
+    final first = controller.sessions.first;
+    controller.setTyped(first.path, true);
+
+    controller.selectSession(a);
+    await nextLoad();
+    expect(controller.sessions, [first, a]);
+    expect(controller.isNew, isFalse);
+
+    // Another new session is made beside the one that is kept.
+    controller.newSession();
+    await nextLoad();
+    final second = controller.sessions.first;
+    expect(second, isNot(first));
+    expect(controller.sessions, [second, first, a]);
+    expect(controller.isNew, isTrue);
+
+    // One that nothing is typed in goes when another is picked.
+    controller.selectSession(first);
+    await nextLoad();
+    expect(controller.sessions, [first, a]);
+    expect(controller.session, first.path);
+    expect(controller.isNew, isTrue);
+    expect(controller.exchanges, isEmpty);
+
+    controller.setTyped(first.path, false);
+    controller.selectSession(a);
+    await nextLoad();
+    expect(controller.sessions, [a]);
+  });
+
   test('opens at a new session of the project that is named', () async {
     write('a', _exchange('one', cwd: '/home/me/dev/app'));
     File('${root.path}/-other/b.jsonl')

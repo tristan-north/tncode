@@ -49,6 +49,7 @@ class Composer extends StatefulWidget {
     required this.onSend,
     required this.rewinder,
     this.notice,
+    this.onTyped,
   });
 
   final Agent agent;
@@ -72,6 +73,10 @@ class Composer extends StatefulWidget {
 
   /// What to know of the session that is shown, which is said over the box.
   final String? notice;
+
+  /// Called with the path of the session that is shown whenever what is
+  /// in the box changes, and with whether anything is typed or attached.
+  final void Function(String? session, bool typed)? onTyped;
 
   /// The command that rewinds, which Claude Code does not have for the SDK.
   static const rewindCommand = SlashCommand(
@@ -125,8 +130,9 @@ class _ComposerState extends State<Composer> {
       // shown again.
       _drafts[old.session] = (_field.value, _images);
       final draft = _drafts.remove(widget.session);
-      _images = draft?.$2 ?? const [];
+      _attached = draft?.$2 ?? const [];
       _field.value = draft?.$1 ?? TextEditingValue.empty;
+      _reportTyped();
     }
     // The start of a command that is in the box is now of another project.
     if (old.projectDir != widget.projectDir && _query != null) _loadCommands();
@@ -244,8 +250,14 @@ class _ComposerState extends State<Composer> {
       _query = query;
       _picked = 0;
     }
+    _reportTyped();
     setState(() {});
   }
+
+  void _reportTyped() => widget.onTyped?.call(
+    widget.session,
+    _field.text.isNotEmpty || _images.isNotEmpty,
+  );
 
   void _loadCommands() {
     final projectDir = widget.projectDir;
@@ -322,7 +334,13 @@ class _ComposerState extends State<Composer> {
   static const _fieldKey = ValueKey('field');
 
   /// The images that are attached to the prompt.
-  List<EntryImage> _images = const [];
+  List<EntryImage> get _images => _attached;
+  set _images(List<EntryImage> images) {
+    _attached = images;
+    _reportTyped();
+  }
+
+  List<EntryImage> _attached = const [];
 
   /// Puts the text on the clipboard in the box, as a paste does. When there
   /// is none, attaches the image on the clipboard, if there is one. Cells

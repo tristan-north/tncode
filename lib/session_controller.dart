@@ -167,10 +167,40 @@ class SessionController extends ChangeNotifier implements Rewinder {
   /// project.
   String? get project => _info(_session)?.projectDir;
 
-  /// A session that was made here with [newSession] and whose transcript
-  /// has not been read: it has none until Claude Code has had its first
-  /// prompt. Null when there is none.
-  SessionInfo? _draft;
+  /// The sessions that were made here with [newSession] and whose
+  /// transcripts have not been read, the latest first: one has none until
+  /// Claude Code has had its first prompt.
+  final _drafts = <SessionInfo>[];
+
+  /// The paths of the [_drafts] that something is typed in, which are kept
+  /// when another session is picked.
+  final _typed = <String>{};
+
+  bool _isDraft(SessionInfo? session) =>
+      _drafts.any((d) => identical(d, session));
+
+  /// Says whether something is typed, or an image attached, in the box of
+  /// [session]. A new session that nothing was sent in is kept while it
+  /// has.
+  void setTyped(String? session, bool typed) {
+    if (session == null) return;
+    if (typed) {
+      _typed.add(session);
+    } else {
+      _typed.remove(session);
+    }
+  }
+
+  /// Lets go of each new session that nothing was sent or typed in, other
+  /// than the one at [keep].
+  void _dropUnused({String? keep}) {
+    _drafts.removeWhere(
+      (d) =>
+          d.path != keep &&
+          !_typed.contains(d.path) &&
+          agent?.turnFor(d.path) == null,
+    );
+  }
 
   /// The paths of the sessions that were made here. They are offered
   /// whichever one [onlySession] names.
@@ -178,18 +208,15 @@ class SessionController extends ChangeNotifier implements Rewinder {
 
   /// Whether the session that is shown is a new one, with no prompt yet.
   bool get isNew {
-    final draft = _draft;
-    return draft != null &&
-        draft.path == _shownSession &&
-        identical(_shownInfo, draft) &&
-        agent?.turnFor(draft.path) == null;
+    final shown = _shownInfo;
+    return _isDraft(shown) && agent?.turnFor(shown!.path) == null;
   }
 
   /// The session at [path]: the one whose transcript was read, or else the
   /// one made here that has none yet.
   SessionInfo? _info(String? path) =>
       _store.sessions.where((s) => s.path == path).firstOrNull ??
-      (_draft?.path == path ? _draft : null);
+      _drafts.where((d) => d.path == path).firstOrNull;
 
   /// A session that is yet to be started, in the project of [sibling]. Its
   /// id is made up here and given to Claude Code with its first prompt, so
@@ -210,16 +237,16 @@ class SessionController extends ChangeNotifier implements Rewinder {
 
   /// Opens a new session in the project of the one that is open. It has no
   /// prompts, and Claude Code knows nothing of it until the first is sent.
-  /// One that is left with nothing sent is gone.
+  /// One that is left with nothing sent or typed in it is gone.
   void newSession() {
     final current = _info(_session);
     if (current == null) return;
     // A new session with nothing sent is open as it is.
-    if (identical(current, _draft) && agent?.turnFor(current.path) == null) {
-      return;
-    }
-    _draft = _draftBeside(current);
-    _session = _draft!.path;
+    if (_isDraft(current) && agent?.turnFor(current.path) == null) return;
+    _dropUnused();
+    final draft = _draftBeside(current);
+    _drafts.insert(0, draft);
+    _session = draft.path;
     notifyListeners();
     _load();
   }
@@ -269,14 +296,9 @@ class SessionController extends ChangeNotifier implements Rewinder {
 
   void selectSession(SessionInfo session) {
     if (session.path == _session) return;
-    // A new session that nothing was sent in is not kept. One that has its
-    // first prompt stays on the bar until its transcript is read.
-    final draft = _draft;
-    if (draft != null &&
-        draft.path != session.path &&
-        agent?.turnFor(draft.path) == null) {
-      _draft = null;
-    }
+    // A new session that nothing was sent or typed in is not kept. One that
+    // has its first prompt stays on the bar until its transcript is read.
+    _dropUnused(keep: session.path);
     _session = session.path;
     notifyListeners();
     _load();
@@ -316,14 +338,14 @@ class SessionController extends ChangeNotifier implements Rewinder {
       resumeAt: _store.resumeAt(session.path),
       // A first prompt that failed before Claude Code wrote anything is
       // followed by another first prompt.
-      fresh: identical(session, _draft) && !File(session.path).existsSync(),
+      fresh: _isDraft(session) && !File(session.path).existsSync(),
     );
   }
 
   @override
   Future<List<RewindPoint>> rewindPoints() async {
     final session = _shownInfo;
-    if (session == null || identical(session, _draft)) return const [];
+    if (session == null || _isDraft(session)) return const [];
     return _store.rewindPoints(session);
   }
 
@@ -378,7 +400,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
   void refreshUsage() {
     final session = _shownInfo;
     // Claude Code has no session to ask about until the first prompt.
-    if (session == null || identical(session, _draft) || _disposed) return;
+    if (session == null || _isDraft(session) || _disposed) return;
     agent?.loadUsage(session);
   }
 
@@ -446,26 +468,31 @@ class SessionController extends ChangeNotifier implements Rewinder {
         final beside =
             sessions.where((s) => s.path == path).firstOrNull ??
             sessions.firstOrNull;
-        if (beside != null) path = (_draft = _draftBeside(beside)).path;
+        if (beside != null) {
+          final draft = _draftBeside(beside);
+          _drafts.insert(0, draft);
+          path = draft.path;
+        }
       }
       // A session that was made here is as any other once its transcript
       // is read.
-      if (sessions.any((s) => s.path == _draft?.path)) _draft = null;
-      final draft = _draft;
+      _drafts.removeWhere((d) => sessions.any((s) => s.path == d.path));
+      final drafts = [..._drafts];
       // The session stays the one that was picked, whichever has the latest
       // message, and stays on the bar when eight others have later ones.
       final session =
           sessions.where((s) => s.path == path).firstOrNull ??
-          (draft?.path == path ? draft : null) ??
+          drafts.where((d) => d.path == path).firstOrNull ??
           sessions.firstOrNull;
       // A new session is the latest there is.
-      final shown = [?draft, ...sessions].take(_sessionCount).toList();
+      final shown = [...drafts, ...sessions].take(_sessionCount).toList();
       if (session != null && !shown.contains(session)) shown.last = session;
       // What is left of a conversation that was rewound is opened as
       // another one is, at its end.
       final switched = !first && (session?.path != _shownSession || rewound);
 
-      final exchanges = session == null || identical(session, draft)
+      final isDraft = drafts.any((d) => identical(d, session));
+      final exchanges = session == null || isDraft
           ? const <Exchange>[]
           : await _store.recentExchanges(session, _exchangeCount);
       if (_disposed) return;
@@ -501,7 +528,7 @@ class SessionController extends ChangeNotifier implements Rewinder {
       notifyListeners();
       if (same) return;
       // Claude Code has no session to ask about until the first prompt.
-      if (session != null && !identical(session, draft)) {
+      if (session != null && !isDraft) {
         _loadUsage(session, now: first || switched);
       }
       onLoaded?.call(

@@ -315,6 +315,7 @@ class _HomePageState extends State<HomePage> {
                               onSend: _send,
                               rewinder: _controller,
                               notice: _controller.notice,
+                              onTyped: _controller.setTyped,
                             ),
                         ],
                       ),
